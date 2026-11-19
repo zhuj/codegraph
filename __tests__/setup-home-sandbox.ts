@@ -39,7 +39,15 @@ if (registryEntry) fs.writeFileSync(registryEntry, home);
 
 process.env.HOME = home;
 process.env.USERPROFILE = home;
+// Some runners put TMPDIR under a checkout (or an indexed home). The CLI's
+// upward workspace search must not treat that ancestor as part of a fixture.
+// Keep test scratch below the same throwaway HOME that bounds the search.
+const scratch = path.join(home, 'tmp');
+fs.mkdirSync(scratch);
+process.env.TMPDIR = scratch;
 if (process.platform === 'win32') {
+  process.env.TEMP = scratch;
+  process.env.TMP = scratch;
   const drive = /^([A-Za-z]:)(\\.*)$/.exec(home);
   if (drive) {
     process.env.HOMEDRIVE = drive[1];

@@ -12,6 +12,9 @@ of anonymous counters, documented field-by-field, easy to turn off, and impossib
 quietly. This doc is the contract; `TELEMETRY.md` (repo root, user-facing) restates it and the
 implementation must never collect anything not listed there.
 
+Telemetry is off by default. These counters are collected only after explicit consent;
+normal CLI and MCP use creates no telemetry identity or queue and makes no telemetry request.
+
 ## Goals
 
 Answer, in aggregate and anonymously:
@@ -45,7 +48,8 @@ Answer, in aggregate and anonymously:
    hot path (only a small local consent-file read), zero new npm dependencies (global `fetch`, Node ≥18),
    zero bytes on stdout (stdio is the MCP protocol channel), zero retries, zero error noise.
    Every failure mode is silence.
-3. **Off is off.** When disabled, no process opens a socket to the telemetry endpoint — not
+3. **Off by default.** Only an explicit stored choice or environment opt-in enables
+   collection. When disabled, no process opens a socket to the telemetry endpoint — not
    even an "opted out" ping.
 4. **First-party endpoint.** Clients only ever talk to `telemetry.getcodegraph.com`. The URL
    baked into a published npm version POSTs there forever, so the domain must be ours; the
@@ -57,7 +61,7 @@ Common envelope on every batch (identity revalidated before each request):
 
 | field | example | notes |
 |---|---|---|
-| `machine_id` | `b3a8…` (UUIDv4) | random, minted at first run, stored in global config |
+| `machine_id` | `b3a8…` (UUIDv4) | random, minted only after explicit opt-in, stored in global config |
 | `codegraph_version` | `0.9.12` | from package.json |
 | `os` / `arch` | `darwin` / `arm64` | `process.platform` / `process.arch` |
 | `node_major` | `22` | major only |
@@ -117,25 +121,30 @@ computed from it directly in SQL.
 Resolution order (first match wins):
 
 1. `DO_NOT_TRACK=1` (community standard — always honored) → off
-2. `CODEGRAPH_TELEMETRY=0|1` → forced off/on for that process
+2. `CODEGRAPH_TELEMETRY=1` or `true` → forced on for that process; other non-empty values → off
 3. A development build → off. The code runs from a source checkout: the folder above
    `dist/` holds `.git`, or `tsconfig.json` and `src/`, none of which is in the npm
-   package or a release bundle. Work on CodeGraph is not use of it, and a build run in a
-   fresh home folder (a test sandbox, an agent's scratch directory) was a machine never
-   seen before each time.
-4. Global config `~/.codegraph/telemetry.json` → stored user choice
-5. Default: **on**, gated by the first-run notice below
+   package or a release bundle. The exclusion leaves any release queue alone.
+4. Global config `~/.codegraph/telemetry.json` → explicit stored installer or CLI choice
+5. Default: **off**, without a notice, identity, queue, or request
+
+A legacy `consent_source: "default-notice"` record is not consent. An environment-only
+opt-in does not enable future processes after the variable is removed. A new explicit
+opt-in discards historical unconsented queues and crash claims before collecting new events.
+If they cannot be discarded, no new collection begins.
 
 Surfaces:
 
 - **Installer (interactive):** a visible clack toggle in the existing prompt flow —
   "Share anonymous usage data? (no code, paths, or names — see TELEMETRY.md)" — default
-  yes. Choice persisted with `consent_source: "installer"`. Re-runs/upgrades respect the
-  stored choice and don't re-ask.
+  no. Choice persisted with `consent_source: "installer"`. Re-runs/upgrades respect an
+  explicit stored choice and don't re-ask. The prompt is skipped when an environment
+  override or the development-build exclusion decides. Skipping or cancelling the prompt,
+  or using `--yes`, does not opt anyone in.
 - **Headless paths** (`npx codegraph init`, MCP server — no TTY, never prompt): right
-  before the **first actual send** (recording only buffers locally and stays silent — so
-  the installer's explicit toggle always precedes any notice), print one line to
-  **stderr** and record `first_run_notice_shown`:
+  before the **first actual send after an explicit environment opt-in** with no stored choice,
+  print one line to **stderr** and record `first_run_notice_shown`. Normal default invocations
+  stay silent; an explicit installer or CLI choice already acknowledges the choice:
   `codegraph collects anonymous usage stats (no code or paths) — "codegraph telemetry off" or CODEGRAPH_TELEMETRY=0 disables. Details: TELEMETRY.md`
 - **CLI:** `codegraph telemetry status|on|off` (status prints the machine ID, current
   state, and what decided it). Deleting `~/.codegraph/telemetry.json` resets everything,
@@ -152,15 +161,22 @@ Surfaces:
 {
   "enabled": true,
   "machine_id": "uuid-v4",
-  "consent_source": "installer | default-notice | cli",
+  "consent_source": "installer | cli | environment",
   "first_run_notice_shown": true,
   "updated_at": "2026-06-12T00:00:00Z"
 }
 ```
 
-(`~/.codegraph/` is new — today nothing global exists. Coexists by filename if a user ever
-indexes `$HOME` itself, since per-project data lives in `<project>/.codegraph/` with fixed
-other filenames.)
+Environment-only state stores its identity without changing the persistent enabled
+choice. The legacy `default-notice` source remains readable solely for migration.
+Global telemetry files coexist by filename with a home-level workspace's config and index.
+
+Automatic release checks are separately off by default and require
+`CODEGRAPH_UPDATE_CHECK=1` or `true`; `DO_NOT_TRACK` and `CODEGRAPH_NO_UPDATE_CHECK` override
+that opt-in. The npm launcher's fallback download requires `CODEGRAPH_ALLOW_DOWNLOAD=1`
+or `true`, with `CODEGRAPH_NO_DOWNLOAD` taking precedence. Explicit `codegraph upgrade`
+remains a user-requested network operation. The stdio MCP server opens no auxiliary TCP
+or HTTP listener; shared-daemon communication uses local Unix sockets or named pipes.
 
 ## Client architecture
 
@@ -168,10 +184,13 @@ New module `src/telemetry/` (single small module, no deps):
 
 - **Counters in memory** — recording a tool call/CLI command is an in-memory increment.
   The small consent file is refreshed before recording so another process's opt-out is
-  observed. No queue writes or network requests run on this path. MCP tool handlers call
+  observed. An environment opt-in prepares its identity once before collection. No queue
+  writes or network requests run on this path. MCP tool handlers call
   `telemetry.count('mcp_tool', name, ok)` and move on.
-- **Buffer** — counters persist (debounced, async) to `~/.codegraph/telemetry-queue.jsonl`.
-  Hard cap ~256 KB; on overflow drop oldest lines. Corrupt buffer → truncate, never throw.
+- **Buffer** — counters persist to `~/.codegraph/telemetry-queue.jsonl`. The on-disk line
+  format remains version 2 independently of the payload schema, so an upgrade can read
+  an explicitly opted-in queue from an older release. Hard cap ~256 KB; on overflow drop
+  oldest lines. Corrupt lines are skipped.
 - **Flush** — many CLI actions end via `process.exit()`, where `beforeExit` never fires
   and async sends die, so the design is: a tiny **synchronous append** on `process.on('exit')`
   persists in-memory deltas (survives `process.exit`), and actual network sends happen
@@ -213,10 +232,12 @@ with the npm package (excluded by the `files` allowlist):
   (`daily_machines`, `daily_event_counts`, `daily_dim_counts`) on its first run after
   midnight UTC and comes back to each day for a week, and later whenever it has fallen short
   of the machines now known for it, since a client ships a day's usage only after that day is
-  over, the next time it runs. It records the day each machine became a user (the installer
-  ran on it, or an agent started the engine on it: a machine id is new for every fresh
-  container, and one that only ever indexed is not a user), and it also counts the distinct machines of each trailing window and each
-  cohort's retention and activation, so the dashboard never scans `machine_days`. The other
+  over, the next time it runs. Ingest and rollup use the same rule to date a machine from
+  its stored proof: the earliest fresh install, agent use, and upgrade are kept separately,
+  so the result does not depend on arrival order. Indexing alone is not proof of install.
+  CI-only machines and containers seen on one day are excluded from user counts. The cron
+  also counts distinct machines by trailing window and each cohort's retention and activation,
+  so the dashboard does not scan `machine_days` for historical charts. The other
   runs of the day finish whatever an earlier one could not. Aggregation is `INSERT … SELECT
   … ON CONFLICT DO UPDATE` inside D1, a few statements at a time with a pause after each —
   no event row crosses the wire, and re-running a day is a no-op rather than a double count. Usage counters are stored one

@@ -105,4 +105,13 @@ describe('serve --no-telemetry (#1908)', () => {
     expect(run.answered).toBe(true);
     expect(run.queue).toBe('');
   }, 60_000);
+
+  it('creates no consent identity with --no-telemetry even when the environment enables it', async () => {
+    const home = path.join(root, 'home-fresh');
+    fs.mkdirSync(home);
+    const run = await runOneToolCall(home, project, ['--no-telemetry']);
+    expect(run.answered).toBe(true);
+    expect(run.queue).toBe('');
+    expect(fs.existsSync(path.join(home, '.codegraph', 'telemetry.json'))).toBe(false);
+  }, 60_000);
 });

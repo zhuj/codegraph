@@ -4,6 +4,7 @@
  * Prepared statements for CRUD operations on the knowledge graph.
  */
 
+import { reportCurrentFile } from '../progress-activity';
 import { SqliteDatabase, SqliteStatement } from './sqlite-adapter';
 import {
   Node,
@@ -241,6 +242,7 @@ function listedMemberNode(owner: Node, member: ListedMember): Node {
 }
 
 function rowToNode(row: NodeRow): Node {
+  reportCurrentFile(row.file_path);
   return {
     id: row.id,
     kind: row.kind as NodeKind,
