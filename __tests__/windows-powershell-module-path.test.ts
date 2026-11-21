@@ -191,8 +191,10 @@ describe.runIf(process.platform === 'win32')('Windows PowerShell under a module 
     // A release bundle as the upgrade downloads it, and a stand-in for github.com to serve it.
     const bundle = path.join(dir, `codegraph-win32-${arch}`);
     fs.mkdirSync(path.join(bundle, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(bundle, 'lib', 'dist', 'bin'), { recursive: true });
     fs.writeFileSync(path.join(bundle, 'node.exe'), 'new');
     fs.writeFileSync(path.join(bundle, 'bin', 'codegraph.cmd'), '@echo new\r\n');
+    fs.writeFileSync(path.join(bundle, 'lib', 'dist', 'bin', 'codegraph.js'), '// new CLI\n');
     bundleZip = path.join(dir, 'bundle.zip');
     const bundled = await powershell(`Compress-Archive -Path ${psq(bundle)} -DestinationPath ${psq(bundleZip)}`, windowsPowerShellEnv());
     expect(bundled.stderr).toBe('');
