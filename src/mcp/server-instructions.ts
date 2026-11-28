@@ -117,7 +117,7 @@ index, so the tools are available **per project** until it is initialized:
 export const REGISTRATION_INSTRUCTIONS = `
 ## Explicit workspace registration (operator opt-in)
 
-- Use \`codegraph_register\` only when the user asks to index or enroll a directory. Like running \`codegraph init\` there, it enrolls the directory in its nearest CodeGraph workspace or initializes the selected workspace if it has no index.
+- Use \`codegraph_register\` only when the user asks to index or enroll a directory. It enrolls the directory in its nearest CodeGraph workspace, like running bare \`codegraph index\` from a descendant, or initializes the selected workspace if it has no index.
 - Omit \`projectPath\` to use the session's starting directory. An explicit path must name an existing directory in the same workspace; it is not a cross-project write selector. If the read workspace differs from the launch workspace, registration is refused.
 - Connecting and running queries do not enroll directories. Do not use registration as a fallback for a failed query without the user's approval.
 - A shared daemon must also have been started with \`register\` in \`CODEGRAPH_MCP_TOOLS\`; setting it on a new launcher does not grant an existing daemon write access.

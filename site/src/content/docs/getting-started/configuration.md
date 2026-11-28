@@ -7,7 +7,7 @@ CodeGraph creates `.codegraph/config.yaml` when you initialize a workspace. Lang
 
 ## Workspace discovery and scan directories
 
-Starting at the current directory, CodeGraph searches upward for the first `.codegraph` directory or directory symlink, stopping **before your home directory**. The per-user `~/.codegraph` directory is skipped. Outside your home, the search stops at the filesystem root. A closer config-only workspace takes precedence over a parent's index; `codegraph init` builds that workspace's first index. Explicit paths to `init` and `index` target that exact directory.
+When selecting an existing workspace, CodeGraph searches upward from the current directory for the first `.codegraph` directory or directory symlink, stopping **before your home directory**. The per-user `~/.codegraph` directory is skipped. Outside your home, the search stops at the filesystem root. A closer config-only workspace takes precedence over a parent's index; run `codegraph init` at its root to build its first index. Explicit paths to `init` and `index` target that exact directory. Initializing a new workspace inside another requires `codegraph init --force`.
 
 If the search finds no `.codegraph`, the current directory is the workspace. Run `codegraph init` to create its `.codegraph/config.yaml` and index. CLI commands, MCP startup, and prompt hooks all use this fallback. An indexed child does not become the default automatically; query it with an explicit `projectPath`.
 
