@@ -104,6 +104,9 @@ describe('an indexing parse runs within its budget (#3274)', () => {
 });
 
 describe.skipIf(!distBuilt)('the CLI finishes with a file whose parse never ends (#3274)', () => {
+  // Use a fixture-only index name so an ancestor's .codegraph cannot turn
+  // the CLI fixture into a nested workspace.
+  const dataDir = '.codegraph-parse-deadline';
   let tmp: string;
   beforeEach(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codegraph-parse-deadline-'));
@@ -124,6 +127,7 @@ describe.skipIf(!distBuilt)('the CLI finishes with a file whose parse never ends
       timeout: 120_000,
       env: {
         ...process.env,
+        CODEGRAPH_DIR: dataDir,
         CODEGRAPH_NO_DAEMON: '1',
         CODEGRAPH_WASM_RELAUNCHED: '1',
         CODEGRAPH_TELEMETRY: '0',
@@ -140,8 +144,8 @@ describe.skipIf(!distBuilt)('the CLI finishes with a file whose parse never ends
     it.skipIf(kernel && !kernelBuilt)(`init, index and sync exit on their own (${kernel ? 'kernel' : 'wasm'})`, () => {
       const init = cli(['init', '-y', '.'], kernel);
       expect(init.signal, init.stderr).toBeNull();
-      expect(init.status, init.stderr).toBe(0);
-      const log = fs.readFileSync(path.join(tmp, '.codegraph', 'errors.log'), 'utf-8');
+      expect(init.status, init.stdout + init.stderr).toBe(0);
+      const log = fs.readFileSync(path.join(tmp, dataDir, 'errors.log'), 'utf-8');
       expect(log).toMatch(/src[\\/]poc\.tsx: Parse timed out after \d+ms/);
 
       const index = cli(['index', '.'], kernel);

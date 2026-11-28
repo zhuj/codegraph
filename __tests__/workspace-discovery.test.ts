@@ -283,7 +283,7 @@ describe('nearest .codegraph workspace discovery', () => {
     60_000,
   );
 
-  it('CLI init and manual sync from a deep child use the linked workspace and its scope', () => {
+  it('CLI init refuses a deep child of a linked workspace and manual sync still uses its scope', () => {
     CodeGraph.initSync(home).close();
     const storage = path.join(temp, 'shared-index');
     fs.mkdirSync(storage);
@@ -307,7 +307,11 @@ describe('nearest .codegraph workspace discovery', () => {
     write('x/w/excluded/skip.py', 'excluded_extra');
     const cwd = path.join(workspace, 'x', 'y', 'z', 'deep');
     fs.mkdirSync(cwd);
-    const initialized = cli(cwd, ['init', '--yes']);
+    const refused = cli(cwd, ['init', '--yes']);
+    expect(refused.status, refused.stdout + refused.stderr).toBe(1);
+    expect(refused.stdout + refused.stderr).toContain('parent CodeGraph workspace');
+    expect(fs.existsSync(path.join(storage, 'codegraph.db'))).toBe(false);
+    const initialized = cli(workspace, ['init', '--yes']);
     expect(initialized.error).toBeUndefined();
     expect(initialized.status, initialized.stdout + initialized.stderr).toBe(0);
     expect(fs.existsSync(path.join(cwd, '.codegraph'))).toBe(false);

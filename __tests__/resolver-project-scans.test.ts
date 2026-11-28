@@ -110,12 +110,13 @@ describe('project scans', () => {
       ].join('\n'));
     }
     const graphOf = (env: NodeJS.ProcessEnv): { graph: string; log: string } => {
-      const result = spawnSync(process.execPath, [path.join(repo, 'dist/bin/codegraph.js'), 'init', '-y', root], {
+      // TMPDIR may sit under an existing workspace, but this fixture needs its own index.
+      const result = spawnSync(process.execPath, [path.join(repo, 'dist/bin/codegraph.js'), 'init', '--force', '-y', root], {
         cwd: root,
         encoding: 'utf8',
         env: { ...process.env, CODEGRAPH_NO_DAEMON: '1', CODEGRAPH_NO_UPDATE_CHECK: '1', DO_NOT_TRACK: '1', ...env },
       });
-      expect(result.status, result.stderr).toBe(0);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
       const graph = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(repo, 'scripts/dump-graph.mjs'), root], { encoding: 'utf8', maxBuffer: 1 << 28 });
       fs.rmSync(path.join(root, '.codegraph'), { recursive: true, force: true });
       return { graph, log: result.stderr };

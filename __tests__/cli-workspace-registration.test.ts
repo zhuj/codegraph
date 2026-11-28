@@ -1,11 +1,11 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import CodeGraph, { getDatabasePath } from '../src';
 import { getCodeGraphDir, isInitialized } from '../src/directory';
-import { loadWorkspaceConfig } from '../src/workspace-config';
+import { getWorkspaceConfigPath, loadWorkspaceConfig } from '../src/workspace-config';
 import { WASM_RUNTIME_FLAGS } from '../src/extraction/wasm-runtime-flags';
 import { FileLock } from '../src/utils';
 
@@ -58,22 +58,22 @@ describe('CLI workspace registration', () => {
     expect(inspect(graph => graph.getFiles().map(file => file.path))).toEqual(['a/main.ts', 'b/main.ts']);
   });
 
-  it('enrolls deeply nested cwd via init and index without rebuilding unrelated files', () => {
+  it('enrolls deeply nested cwd via index without rebuilding unrelated files', () => {
     const first = 'one/team/service/web';
     const second = 'two/team/service/api';
     write(`${first}/main.ts`, 'export function initial() {}');
     write(`${second}/main.ts`, 'export function enrolled() {}');
 
-    succeeds(root, 'init', '--yes', '--empty-allowed-paths');
+    succeeds(root, 'init', '--yes', '--empty');
     expect(loadWorkspaceConfig(root)?.directories).toEqual([]);
     expect(inspect(graph => graph.getFiles())).toEqual([]);
 
-    succeeds(join(root, first), 'init', '--yes');
+    succeeds(join(root, first), 'index', '--quiet');
     const earlier = inspect(graph => graph.getFile(`${first}/main.ts`));
     expect(earlier).not.toBeNull();
     write(`${first}/main.ts`, 'export function notRescannedYet() {}');
     succeeds(join(root, second), 'index', '--quiet');
-    succeeds(join(root, second), 'init', '--yes');
+    succeeds(join(root, second), 'index', '--quiet');
 
     expect(loadWorkspaceConfig(root)?.directories).toEqual([first, second]);
     expect(inspect(graph => graph.getFile(`${first}/main.ts`))).toEqual(earlier);
@@ -86,27 +86,47 @@ describe('CLI workspace registration', () => {
   });
 
   it('rejects conflicting initial scan flags before creating a database', () => {
-    const result = run(root, 'init', '--yes', '--empty-allowed-paths', '--scan-directory', 'src');
+    const result = run(root, 'init', '--yes', '--empty', '--scan-directory', 'src');
     expect(result.status).toBe(1);
-    expect(result.output).toMatch(/cannot.*(?:combine|used together)|mutually exclusive/i);
+    expect(result.output).toContain('Cannot combine --empty with --scan-directory.');
     expect(isInitialized(root)).toBe(false);
   });
 
-  it('allows an explicit child init to remain a separate workspace', () => {
+  it.each([{ args: [] }, { args: ['.'] }])('refuses nested init without --force (path args: $args)', ({ args }) => {
     write('child/inner/source.ts', 'export function childEntry() {}');
-    succeeds(root, 'init', '--yes', '--empty-allowed-paths');
+    const child = join(root, 'child', 'inner');
+    succeeds(root, 'init', '--yes', '--empty');
+    const parentConfig = readFileSync(getWorkspaceConfigPath(root), 'utf8');
 
-    succeeds(join(root, 'child', 'inner'), 'init', '.', '--yes');
+    const refused = run(child, 'init', '--yes', ...args);
 
-    expect(loadWorkspaceConfig(root)?.directories).toEqual([]);
-    expect(isInitialized(join(root, 'child', 'inner'))).toBe(true);
-    expect(getCodeGraphDir(join(root, 'child', 'inner'))).not.toBe(getCodeGraphDir(root));
+    expect(refused.status, refused.output).toBe(1);
+    expect(refused.output).toContain('--force');
+    expect(readFileSync(getWorkspaceConfigPath(root), 'utf8')).toBe(parentConfig);
+    expect(inspect(graph => graph.getFiles())).toEqual([]);
+    expect(existsSync(getCodeGraphDir(child))).toBe(false);
+  });
+
+  it('creates and indexes a separate local workspace with nested init --force', () => {
+    write('child/inner/source.ts', 'export function childEntry() {}');
+    const child = join(root, 'child', 'inner');
+    succeeds(root, 'init', '--yes', '--empty');
+    const parentConfig = readFileSync(getWorkspaceConfigPath(root), 'utf8');
+
+    succeeds(child, 'init', '--force', '--yes');
+
+    expect(readFileSync(getWorkspaceConfigPath(root), 'utf8')).toBe(parentConfig);
+    expect(inspect(graph => graph.getFiles())).toEqual([]);
+    expect(isInitialized(child)).toBe(true);
+    const local = CodeGraph.openSync(child, { readOnly: true });
+    try { expect(local.searchNodes('childEntry')).toHaveLength(1); }
+    finally { local.destroy(); }
   });
 
   it('edits the parent configuration from a descendant without implicitly indexing', () => {
     write('app/deep/entry.ts', 'export function selected() {}');
     write('other/entry.ts', 'export function excluded() {}');
-    succeeds(root, 'init', '--yes', '--empty-allowed-paths');
+    succeeds(root, 'init', '--yes', '--empty');
     const nested = join(root, 'app', 'deep');
 
     succeeds(nested, 'config', 'add', 'directories', 'app');
