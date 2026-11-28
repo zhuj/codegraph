@@ -13,6 +13,8 @@
 #     target:        darwin-arm64 | darwin-x64 | linux-x64 | linux-arm64
 #                  | win32-x64 | win32-arm64
 #     bun-version:   e.g. 1.4.5 (default below; pin for reproducible builds)
+#   CODEGRAPH_BUN_CACHE_DIR overrides the ZIP cache (default: .tmp/bun-downloads).
+#   Every build still fetches the published checksums before unpacking.
 #
 # Output:
 #   unix:    release/codegraph-<target>.tar.gz   (launcher: bin/codegraph)
@@ -51,18 +53,54 @@ case "$TARGET" in
 esac
 BUN_ARCHIVE="${BUN_DIST}.zip"
 BUN_RELEASE="https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}"
-echo "[bundle] downloading ${BUN_RELEASE}/${BUN_ARCHIVE}"
-curl -fsSL "${BUN_RELEASE}/${BUN_ARCHIVE}" -o "$WORK/$BUN_ARCHIVE"
+BUN_CACHE="${CODEGRAPH_BUN_CACHE_DIR:-$ROOT/.tmp/bun-downloads}/${BUN_VERSION}"
+CACHED_ARCHIVE="$BUN_CACHE/$BUN_ARCHIVE"
+
+download_bun_archive() {
+  echo "[bundle] downloading ${BUN_RELEASE}/${BUN_ARCHIVE}"
+  curl -fsSL "${BUN_RELEASE}/${BUN_ARCHIVE}" -o "$WORK/$BUN_ARCHIVE"
+}
+
+bun_archive_sha() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum < "$WORK/$BUN_ARCHIVE" | cut -d' ' -f1
+  else
+    shasum -a 256 < "$WORK/$BUN_ARCHIVE" | cut -d' ' -f1   # macOS
+  fi
+}
+
+# Verify and unpack the same private copy, not a shared cache path that a
+# concurrent build could replace between the checksum check and extraction.
+from_cache=false
+if [[ -f "$CACHED_ARCHIVE" ]] && cp -- "$CACHED_ARCHIVE" "$WORK/$BUN_ARCHIVE"; then
+  from_cache=true
+else
+  download_bun_archive
+fi
 curl -fsSL "${BUN_RELEASE}/SHASUMS256.txt" -o "$WORK/SHASUMS256.txt"
 EXPECTED_SHA="$(awk -v name="$BUN_ARCHIVE" '$2 == name { print $1 }' "$WORK/SHASUMS256.txt")"
-if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL_SHA="$(sha256sum < "$WORK/$BUN_ARCHIVE" | cut -d' ' -f1)"
-else
-  ACTUAL_SHA="$(shasum -a 256 < "$WORK/$BUN_ARCHIVE" | cut -d' ' -f1)"   # macOS
+ACTUAL_SHA="$(bun_archive_sha)"
+if [[ "$from_cache" == true && "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ && "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+  echo "[bundle] cached ${BUN_ARCHIVE} has a checksum mismatch; downloading again"
+  from_cache=false
+  download_bun_archive
+  ACTUAL_SHA="$(bun_archive_sha)"
 fi
 if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]] || [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
-  echo "[bundle] error: ${BUN_ARCHIVE} does not match Bun ${BUN_VERSION}'s published SHA-256 (listed: ${EXPECTED_SHA:-nothing}, downloaded: ${ACTUAL_SHA})" >&2
+  echo "[bundle] error: ${BUN_ARCHIVE} does not match Bun ${BUN_VERSION}'s published SHA-256 (listed: ${EXPECTED_SHA:-nothing}, actual: ${ACTUAL_SHA})" >&2
   exit 1
+fi
+if [[ "$from_cache" == true ]]; then
+  echo "[bundle] using cached ${BUN_ARCHIVE} from ${BUN_CACHE}"
+elif ! (
+  umask 077
+  mkdir -p -- "$BUN_CACHE" || exit 1
+  cache_temp="$(mktemp "$BUN_CACHE/.${BUN_ARCHIVE}.XXXXXX")" || exit 1
+  trap 'rm -f -- "$cache_temp"' EXIT
+  cp -- "$WORK/$BUN_ARCHIVE" "$cache_temp" && [[ ! -d "$CACHED_ARCHIVE" ]] &&
+    mv -f -- "$cache_temp" "$CACHED_ARCHIVE"
+); then
+  echo "[bundle] warning: could not cache ${BUN_ARCHIVE} in ${BUN_CACHE}" >&2
 fi
 echo "[bundle] verified ${BUN_ARCHIVE} against Bun's SHASUMS256.txt (sha256 ${ACTUAL_SHA})"
 if command -v unzip >/dev/null 2>&1; then
