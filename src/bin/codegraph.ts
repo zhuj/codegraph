@@ -920,23 +920,26 @@ async function runInit(
 }
 
 /** Only bare `index` from a descendant enrolls it in an ancestor workspace. */
-function nestedWorkspaceStart(pathArg?: string): string | null {
+function nestedWorkspaceRoot(pathArg?: string): string | null {
   if (pathArg) return null;
   const cwd = process.cwd();
   const root = findNearestCodeGraphRoot(cwd);
-  return root && path.relative(root, cwd) !== '' ? cwd : null;
+  return root && path.relative(root, cwd) !== '' ? root : null;
 }
 
 async function registerFromCli(
   start: string,
+  workspaceRoot: string,
   options: { quiet?: boolean; verbose?: boolean }
 ): Promise<void> {
   try {
     const { registerWorkspace } = await import('../workspace-registration');
+    const progress = !options.quiet && !options.verbose ? createShimmerProgress(workspaceRoot) : undefined;
     const result = await registerWorkspace(start, {
       allowInitialize: false,
-      onProgress: options.verbose && !options.quiet ? createVerboseProgress() : undefined,
-    });
+      onProgress: options.verbose && !options.quiet ? createVerboseProgress() : progress?.onProgress,
+      activity: progress?.activity,
+    }).finally(() => progress?.stop());
     if (!options.quiet) {
       const summary = result.added ? 'Registered' : 'Already registered';
       const changes = result.filesAdded + result.filesModified;
@@ -1049,9 +1052,9 @@ program
   .option('-q, --quiet', 'Suppress progress output')
   .option('-v, --verbose', 'Show detailed worker lifecycle and memory info')
   .action(async (pathArg: string | undefined, options: { force?: boolean; quiet?: boolean; verbose?: boolean; resume?: boolean }) => {
-    const nested = options.resume ? null : nestedWorkspaceStart(pathArg);
-    if (nested) {
-      await registerFromCli(nested, options);
+    const ancestor = options.resume ? null : nestedWorkspaceRoot(pathArg);
+    if (ancestor) {
+      await registerFromCli(process.cwd(), ancestor, options);
       return;
     }
     // An EXPLICIT path names the project to rebuild — it is never a hint to go
