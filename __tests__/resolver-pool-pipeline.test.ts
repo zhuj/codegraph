@@ -55,9 +55,13 @@ function indexedGraph(root: string, env: NodeJS.ProcessEnv): { graph: string; lo
   const result = spawnSync(process.execPath, [cli, 'init', '-y', root], {
     cwd: root,
     encoding: 'utf8',
-    env: { ...process.env, CODEGRAPH_NO_DAEMON: '1', CODEGRAPH_NO_UPDATE_CHECK: '1', DO_NOT_TRACK: '1', ...env },
+    // TMPDIR may live under an existing workspace. Bound the CLI's upward search to this fixture.
+    env: {
+      ...process.env, HOME: path.dirname(root), USERPROFILE: path.dirname(root),
+      CODEGRAPH_NO_DAEMON: '1', CODEGRAPH_NO_UPDATE_CHECK: '1', DO_NOT_TRACK: '1', ...env,
+    },
   });
-  expect(result.status, result.stderr).toBe(0);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
   const graph = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', dump, root], { encoding: 'utf8', maxBuffer: 1 << 28 });
   fs.rmSync(path.join(root, '.codegraph'), { recursive: true, force: true });
   return { graph, log: result.stderr };

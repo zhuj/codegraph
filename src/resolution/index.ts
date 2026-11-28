@@ -2717,6 +2717,7 @@ export class ReferenceResolver {
        *  each per-batch DELETE's B-tree work (DatabaseConnection.beginBulkRefLoad). */
       refIndexLoad?: { begin: () => void; end: () => void | Promise<void> };
       backpressure?: () => Promise<void> | null;
+      onRebuildingIndexes?: () => void;
     },
     synthesize: boolean = true
   ): Promise<ResolutionResult> {
@@ -3151,6 +3152,9 @@ export class ReferenceResolver {
       batchIsDependents = nextIsDependents;
       inFlight = nextInFlight;
     }
+    // Notify on the normal path only. If the callback throws, the finally
+    // below still restores the indexes we dropped for the batch loop.
+    if (bulkRefsActive || bulkEdgesActive) parallel?.onRebuildingIndexes?.();
     } finally {
       // Recreate the edge indexes BEFORE synthesis (kind-keyed reads) and on
       // any error path. A crash before this line is healed by the next

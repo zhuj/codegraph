@@ -1043,7 +1043,8 @@ export class CodeGraph {
             },
             walValve ? () => walValve!.backpressure() : undefined,
             true,
-            true
+            true,
+            options.onProgress
           );
           if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] resolution: ${Date.now() - tResolve}ms`);
           this.lastSynthesisAt = Date.now();
@@ -1052,6 +1053,7 @@ export class CodeGraph {
           // receiver conforms to (protocol-extension / inherited / default-
           // interface). Needs the implements/extends edges the main pass just
           // built, so it runs after resolution (#750).
+          options.onProgress?.({ phase: 'resolving-deferred', current: 0, total: 0 });
           const tChained = Date.now();
           await this.resolver.resolveChainedCallsViaConformance();
           if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[synth-timing] chainedConformance: ${Date.now() - tChained}ms`);
@@ -1061,6 +1063,10 @@ export class CodeGraph {
           await this.resolver.resolveDeferredThisMemberRefs();
           if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[synth-timing] deferredThisMember: ${Date.now() - tDeferred}ms`);
           await this.resolver.resolveParameterFlows();
+        }
+
+        if (result.success && result.filesIndexed > 0) {
+          options.onProgress?.({ phase: 'finalizing', current: 0, total: 0 });
         }
 
         // Over an existing graph the vocabulary was kept (see the top of the
@@ -1934,7 +1940,9 @@ export class CodeGraph {
                 });
               },
               backpressure,
-              false
+              false,
+              false,
+              options.onProgress
             );
           }
         }
@@ -2092,7 +2100,9 @@ export class CodeGraph {
               });
             },
             backpressure,
-            false
+            false,
+            false,
+            options.onProgress
           );
           result.pendingRefsProcessed = recovery.stats.total;
           result.pendingRefsResolved = recovery.stats.resolved;
@@ -2126,10 +2136,12 @@ export class CodeGraph {
           }
         }
 
-        if (recoveringIndex || filesChanged || orphanCount > 0) {
+        const resolveDeferred = recoveringIndex || filesChanged || orphanCount > 0;
+        if (resolveDeferred) {
           // Second pass: chained calls whose method lives on a supertype the
           // receiver conforms to (protocol-extension / inherited). Needs the
           // implements/extends edges built above (#750).
+          options.onProgress?.({ phase: 'resolving-deferred', current: 0, total: 0 });
           await this.resolver.resolveChainedCallsViaConformance();
           // Same lifecycle for `this.<member>` callback registrations whose
           // member is inherited from a supertype (#808).
@@ -2161,13 +2173,17 @@ export class CodeGraph {
 
         // A call in one file types a parameter in another, so an edit of the
         // caller can move the callee's edges. Last, as in a full index.
-        if (recoveringIndex || filesChanged || result.filesRemoved > 0 || orphanCount > 0) {
+        if (resolveDeferred || result.filesRemoved > 0) {
+          if (synthesized || !resolveDeferred) {
+            options.onProgress?.({ phase: 'resolving-deferred', current: 0, total: 0 });
+          }
           await this.resolver.resolveParameterFlows(recoveringIndex ? undefined : flowChange);
         }
 
         // Refresh planner stats + checkpoint the WAL after bulk writes.
         // Off-thread — see indexAll's call site.
         if (filesChanged || result.filesRemoved > 0 || orphanCount > 0 || synthesized) {
+          options.onProgress?.({ phase: 'finalizing', current: 0, total: 0 });
           await this.db.runMaintenance();
         }
 
@@ -2616,7 +2632,8 @@ export class CodeGraph {
     synthesize: boolean = true,
     // The caller has just re-detected the frameworks on this index, so the
     // resolver pool's workers needn't each read the project again to do it.
-    frameworksCurrent: boolean = false
+    frameworksCurrent: boolean = false,
+    onIndexProgress?: IndexOptions['onProgress']
   ): Promise<ResolutionResult> {
     return this.resolver.resolveAndPersistBatched(onProgress, undefined, onSynthesisProgress, {
       dbPath: this.db.getPath(),
@@ -2636,6 +2653,7 @@ export class CodeGraph {
         end: () => this.db.endBulkRefLoad(),
       },
       backpressure,
+      onRebuildingIndexes: onIndexProgress && (() => onIndexProgress({ phase: 'rebuilding-indexes', current: 0, total: 0 })),
     }, synthesize);
   }
 
