@@ -707,7 +707,7 @@ function buildPythonModuleIndex(context: ResolutionContext): PythonModuleIndex {
   const files = new Set<string>();
   const packageDirs = new Set<string>();
   const dirs = new Set<string>(['']);
-  for (const f of context.getAllFiles()) {
+  for (const f of context.getPythonFiles?.() ?? context.getAllFiles()) {
     const norm = f.replace(/\\/g, '/');
     if (!PYTHON_MODULE_FILE.test(norm)) continue;
     files.add(norm);
@@ -1083,6 +1083,7 @@ export function pythonScriptModuleScope(
   context: ResolutionContext,
   editedFiles: string[]
 ): { targetFiles: string[]; sourceDirs: string[]; moduleLeaves: string[] } {
+  if (editedFiles.length === 0) return { targetFiles: [], sourceDirs: [], moduleLeaves: [] };
   const index = pythonModuleIndex(context);
   const targetFiles: string[] = [];
   const moduleLeaves: string[] = [];

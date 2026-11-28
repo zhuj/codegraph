@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import CodeGraph from '../src/index';
+import { WASM_RUNTIME_FLAGS } from '../src/extraction/wasm-runtime-flags';
 
 const BIN = path.resolve(__dirname, '../dist/bin/codegraph.js');
 
@@ -25,8 +26,11 @@ describe('codegraph sync reporting', () => {
     fs.rmSync(testDir, { recursive: true, force: true });
   });
 
-  function sync(quiet: boolean) {
-    return spawnSync(process.execPath, [BIN, 'sync', testDir, ...(quiet ? ['--quiet'] : [])], {
+  function sync(quiet: boolean, flags: string[] = [], preload?: string) {
+    return spawnSync(process.execPath, [
+      ...WASM_RUNTIME_FLAGS, ...(preload ? ['--require', preload] : []),
+      BIN, 'sync', testDir, ...(quiet ? ['--quiet'] : []), ...flags,
+    ], {
       encoding: 'utf8',
       timeout: 30_000,
       env: {
@@ -37,6 +41,72 @@ describe('codegraph sync reporting', () => {
       },
     });
   }
+
+  it.each([false, true])('verifies unchanged-metadata edits when requested (quiet=%s)', async (quiet) => {
+    const source = path.join(testDir, 'index.ts');
+    const original = fs.readFileSync(source, 'utf8');
+    const stamp = new Date('2020-01-01T00:00:00Z');
+    fs.utimesSync(source, stamp, stamp);
+    expect(sync(true).status).toBe(0);
+    const before = fs.statSync(source);
+    fs.writeFileSync(source, original.replace('original', 'modified'));
+    fs.utimesSync(source, stamp, stamp);
+    const after = fs.statSync(source);
+    expect([after.size, after.mtimeMs]).toEqual([before.size, before.mtimeMs]);
+
+    const result = sync(quiet, ['--verify-content']);
+
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+    const cg = CodeGraph.openSync(testDir);
+    try {
+      expect(cg.searchNodes('original')).toHaveLength(0);
+      expect(cg.searchNodes('modified')).toHaveLength(1);
+    } finally {
+      cg.destroy();
+    }
+  });
+
+  it.each([
+    { quiet: false, background: false, verify: true },
+    { quiet: true, background: false, verify: true },
+    { quiet: true, background: true, verify: true },
+    { quiet: true, background: false, verify: false },
+  ])('reports a source read failure according to sync options %j', ({ quiet, background, verify }) => {
+    const source = path.join(testDir, 'index.ts');
+    fs.writeFileSync(source, 'export function unreadableReplacement() {}');
+    const preload = path.join(testDir, '.codegraph', 'fail-source-read.cjs');
+    // Inject EIO for this one file in the compiled CLI process, independent of
+    // effective UID and platform permission bits.
+    fs.writeFileSync(preload, `
+      const fs = require('node:fs');
+      const open = fs.openSync;
+      const targets = new Set(${JSON.stringify([source, fs.realpathSync(source)])});
+      fs.openSync = function (file, ...args) {
+        if (targets.has(file)) throw Object.assign(new Error('Injected source read failure'), { code: 'EIO' });
+        return open(file, ...args);
+      };
+    `);
+    if (background) {
+      fs.writeFileSync(path.join(testDir, '.codegraph', 'config.yaml'), 'background: { intervalSeconds: 0.001 }\n');
+    }
+
+    const result = sync(quiet, [...(verify ? ['--verify-content'] : []), ...(background ? ['--background'] : [])], preload);
+
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr || result.stdout).toBe(verify ? 1 : 0);
+    if (quiet) expect(result.stdout + result.stderr).toBe('');
+    else {
+      expect(result.stderr).toMatch(/verify.*index\.ts/i);
+      expect(result.stdout).not.toMatch(/Already up to date|Done/);
+    }
+    const cg = CodeGraph.openSync(testDir);
+    try {
+      expect(cg.searchNodes('original')).toHaveLength(1);
+      expect(cg.searchNodes('unreadableReplacement')).toHaveLength(0);
+    } finally {
+      cg.destroy();
+    }
+  });
 
   it.each([false, true])('reports pending-reference recovery (quiet=%s)', (quiet) => {
     for (const resolvable of [true, false]) {

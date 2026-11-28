@@ -104,9 +104,56 @@ describe('sync filesystem reconciliation', () => {
     fs.rmSync(temp, { recursive: true, force: true });
   });
 
+  it.each(['default', 'scoped', 'strict'])('bounds %s no-op sync reads to the selected regular source', async (mode) => {
+    const other = 'src/other.ts';
+    const oversize = 'src/oversize.ts';
+    fs.writeFileSync(path.join(root, other), 'export function other() {}');
+    fs.writeFileSync(path.join(root, oversize), '');
+    fs.truncateSync(path.join(root, oversize), MAX_SOURCE_FILE_SIZE_BYTES + 1);
+    await extraction.sync();
+    expect(queries.getFileByPath(oversize)?.errors).toEqual([expect.objectContaining({ code: 'size_exceeded' })]);
+    const opens = vi.mocked(fs.openSync);
+    opens.mockClear();
+
+    const result = await extraction.sync(undefined, mode === 'scoped' ? [file, oversize] : undefined,
+      undefined, undefined, { verifyContent: mode === 'strict' });
+
+    expect(result.filesModified).toBe(0);
+    expect(result.failedFilePaths).toBeUndefined();
+    const sources = new Set([file, other, oversize].map((name) => path.join(root, name)));
+    const reads = opens.mock.calls.flatMap(([name]) =>
+      typeof name === 'string' && sources.has(name) ? [path.relative(root, name).replaceAll(path.sep, '/')] : []);
+    expect(reads.sort()).toEqual(mode === 'default' ? [] : mode === 'scoped' ? [file] : [file, other].sort());
+  });
+
+  it('retains equal-metadata rows on a strict read failure and verifies them on retry', async () => {
+    const time = new Date('2020-01-01T00:00:00Z');
+    fs.utimesSync(source, time, time);
+    await extraction.sync();
+    const before = queries.getFileByPath(file);
+    fs.writeFileSync(source, 'export function swap() { return 1; }\n');
+    fs.utimesSync(source, time, time);
+    const { openSync } = await vi.importActual<typeof fs>('fs');
+    const opens = vi.mocked(fs.openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+      if (args[0] === source) throw Object.assign(new Error('Injected strict read failure'), { code: 'EIO' });
+      return openSync(...args);
+    });
+
+    const interrupted = await extraction.sync(undefined, undefined, undefined, undefined, { verifyContent: true });
+
+    expect(interrupted.failedFilePaths).toEqual([file]);
+    expect(queries.getFileByPath(file)).toEqual(before);
+    opens.mockReset();
+    const retried = await extraction.sync(undefined, undefined, undefined, undefined, { verifyContent: true });
+    expect(retried.changedFilePaths).toEqual([file]);
+    expect(retried.failedFilePaths).toBeUndefined();
+    expect(queries.getNodesByFiles([file]).map((node) => node.name)).toContain('swap');
+  });
+
   it.each([
     ['full', 'EIO'], ['full', 'ESTALE'], ['full', 'EACCES'],
     ['scoped', 'EIO'], ['scoped', 'ESTALE'], ['scoped', 'EACCES'],
+    ['strict', 'EIO'], ['strict', 'ESTALE'], ['strict', 'EACCES'],
   ])('preserves indexed rows on %s sync when stat fails with %s', async (mode, code) => {
     const before = queries.getFileByPath(file);
     const nodes = nodeIds();
@@ -132,14 +179,15 @@ describe('sync filesystem reconciliation', () => {
     asyncStat.mockClear();
     exists.mockClear();
 
-    const result = await extraction.sync(undefined, mode === 'scoped' ? [file] : undefined);
+    const result = await extraction.sync(undefined, mode === 'scoped' ? [file] : undefined,
+      undefined, undefined, { verifyContent: mode === 'strict' });
 
     expect(result.filesRemoved).toBe(0);
     expect(result.failedFilePaths).toEqual([file]);
     expect(queries.getFileByPath(file)).toEqual(before);
     expect(nodeIds()).toEqual(nodes);
     expect(syncStat.mock.calls.filter(([name]) => name === source)).toHaveLength(mode === 'scoped' ? 1 : 0);
-    expect(asyncStat.mock.calls.filter(([name]) => name === source)).toHaveLength(mode === 'full' ? 1 : 0);
+    expect(asyncStat.mock.calls.filter(([name]) => name === source)).toHaveLength(mode === 'scoped' ? 0 : 1);
     expect(exists.mock.calls.filter(([name]) => name === source)).toHaveLength(0);
   });
 
@@ -448,6 +496,47 @@ describe('sync filesystem reconciliation', () => {
     const names = queries.getNodesByFiles([file]).map((node) => node.name);
     expect(names).toContain('currentOne');
     expect(names).not.toContain('classified');
+  });
+
+  it.each(['progress', 'fallback read'])('keeps the old graph when the checkout is replaced during %s after classification', async (phase) => {
+    const before = queries.getFileByPath(file);
+    const nodes = nodeIds();
+    fs.writeFileSync(source, 'export function classifiedSource() {}\n');
+    const replacement = path.join(temp, 'replacement-checkout');
+    const replacementSource = path.join(replacement, file);
+    fs.mkdirSync(path.dirname(replacementSource), { recursive: true });
+    if (phase === 'progress') {
+      // Even a reusable snapshot's exact file identity cannot establish that
+      // its checkout is still current.
+      fs.linkSync(source, replacementSource);
+    } else {
+      fs.writeFileSync(replacementSource, 'export function wrongCheckout() {}\n');
+    }
+    let swapped = false;
+    const swapCheckout = () => {
+      fs.renameSync(root, path.join(temp, 'old-checkout'));
+      fs.renameSync(replacement, root);
+      swapped = true;
+    };
+    const realSource = fs.realpathSync(source);
+    const { open } = await vi.importActual<typeof fsp>('fs/promises');
+
+    await expect(extraction.sync((progress) => {
+      if (progress.phase !== 'parsing' || progress.currentFile !== file) return;
+      if (phase === 'progress') {
+        swapCheckout();
+      } else {
+        fs.appendFileSync(source, '// Invalidate the snapshot before the awaited fallback read.\n');
+        vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof open>) => {
+          if (args[0] === realSource && !swapped) swapCheckout();
+          return open(...args);
+        });
+      }
+    }, [file])).rejects.toThrow(/source root/i);
+
+    expect(swapped).toBe(true);
+    expect(queries.getFileByPath(file)).toEqual(before);
+    expect(nodeIds()).toEqual(nodes);
   });
 
   it('preserves the indexed file and requests a retry when it vanishes after classification', async () => {

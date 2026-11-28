@@ -17,7 +17,8 @@ import { withOpenCodeToolNames } from './opencode-tool-names';
  * burn tokens. The DEFAULT MCP surface is `codegraph_explore` ALONE (see
  * DEFAULT_MCP_TOOLS in tools.ts) — reference only that tool here. The other
  * tools (node/search/callers/…) stay defined and are re-enablable via
- * CODEGRAPH_MCP_TOOLS, but they are NOT listed to agents, so don't name them.
+ * CODEGRAPH_MCP_TOOLS, but they are not listed by default. Optional write
+ * guidance is appended only for opt-in.
  *
  * An OpenCode client gets this text with each tool named the way OpenCode lists
  * it (`codegraph_codegraph_explore`, #1267): see {@link openCodeInstructions}.
@@ -39,7 +40,7 @@ round-trips than reading files yourself.
 
 ## One tool: codegraph_explore — use it instead of reading files
 
-There is a single tool, \`codegraph_explore\`, and it is Read-equivalent. It
+The default tool, \`codegraph_explore\`, is Read-equivalent. It
 takes either a natural-language question or a bag of symbol/file names and
 returns the **verbatim, line-numbered source** of the relevant symbols
 grouped by file — the same \`<n>\\t<line>\` shape \`Read\` gives you, safe to
@@ -110,7 +111,7 @@ index, so the tools are available **per project** until it is initialized:
 
 - To query a project that HAS a \`.codegraph/\` index (e.g. a service inside a
   monorepo, or a second repo), pass its path as \`projectPath\` to
-  \`codegraph_explore\` (and any other codegraph tool). Codegraph resolves the
+  \`codegraph_explore\` (and other query tools). Codegraph resolves the
   nearest \`.codegraph/\` at or above that path and answers from it — for as many
   projects as you like in one session.
 - For a project with no \`.codegraph/\`, use your built-in tools (Read/Grep/Glob)
@@ -141,3 +142,13 @@ export function openCodeInstructions(instructions: string, toolNames: readonly s
   if (titleEnd === -1) return `${renamed}\n\n${OPENCODE_SERVER_KEY_NOTE}`;
   return `${renamed.slice(0, titleEnd + 1)}\n${OPENCODE_SERVER_KEY_NOTE}\n${renamed.slice(titleEnd + 1)}`;
 }
+
+/** Append only for sessions whose operator explicitly enabled the write tool. */
+export const REGISTRATION_INSTRUCTIONS = `
+## Explicit workspace registration (operator opt-in)
+
+- Use \`codegraph_register\` only when the user asks to index or enroll a directory. Like running \`codegraph init\` there, it enrolls the directory in its nearest CodeGraph workspace or initializes the selected workspace if it has no index.
+- Omit \`projectPath\` to use the session's starting directory. An explicit path must name an existing directory in the same workspace; it is not a cross-project write selector. If the read workspace differs from the launch workspace, registration is refused.
+- Connecting and running queries do not enroll directories. Do not use registration as a fallback for a failed query without the user's approval.
+- A shared daemon must also have been started with \`register\` in \`CODEGRAPH_MCP_TOOLS\`; setting it on a new launcher does not grant an existing daemon write access.
+`;

@@ -418,9 +418,12 @@ function rowToEdge(row: EdgeRow): Edge {
   };
 }
 
-/**
- * Convert database row to FileRecord object
- */
+/** Internal storage record; ordinary FileRecord consumers do not see the proof. */
+export interface FileRecordWithBulkInputs extends FileRecord {
+  bulkExtractionInputs?: string;
+}
+
+/** Convert database row to FileRecord object. */
 function rowToFileRecord(row: FileRow): FileRecord {
   return {
     path: row.path,
@@ -556,6 +559,7 @@ export class QueryBuilder {
     getUnresolvedDependentsAfter?: UnresolvedBatchReader;
     deleteRefsByRowIdsFull?: SqliteStatement;
     getAllFilePaths?: SqliteStatement;
+    getPythonFilePaths?: SqliteStatement;
     getAllNodeNames?: SqliteStatement;
     getCppIncludeNodes?: SqliteStatement;
     getDominantFile?: SqliteStatement;
@@ -942,7 +946,7 @@ export class QueryBuilder {
     nodes: Node[];
     edges: Edge[];
     refs: UnresolvedReference[];
-    file: FileRecord;
+    file: FileRecordWithBulkInputs;
   }): void {
     this.db.transaction(() => {
       this.insertNodes(bundle.nodes);
@@ -4175,11 +4179,11 @@ export class QueryBuilder {
   /**
    * Insert or update a file record
    */
-  upsertFile(file: FileRecord): void {
+  upsertFile(file: FileRecordWithBulkInputs): void {
     if (!this.stmts.upsertFile) {
       this.stmts.upsertFile = this.db.prepare(`
-        INSERT INTO files (path, content_hash, language, size, modified_at, indexed_at, node_count, errors, generated)
-        VALUES (@path, @contentHash, @language, @size, @modifiedAt, @indexedAt, @nodeCount, @errors, @generated)
+        INSERT INTO files (path, content_hash, language, size, modified_at, indexed_at, node_count, errors, generated, bulk_extraction_inputs)
+        VALUES (@path, @contentHash, @language, @size, @modifiedAt, @indexedAt, @nodeCount, @errors, @generated, @bulkExtractionInputs)
         ON CONFLICT(path) DO UPDATE SET
           content_hash = @contentHash,
           language = @language,
@@ -4188,7 +4192,8 @@ export class QueryBuilder {
           indexed_at = @indexedAt,
           node_count = @nodeCount,
           errors = @errors,
-          generated = @generated
+          generated = @generated,
+          bulk_extraction_inputs = @bulkExtractionInputs
       `);
     }
 
@@ -4204,6 +4209,7 @@ export class QueryBuilder {
       // The upsert always REWRITES the flag: a file that loses its banner in an
       // edit must lose the flag on the next sync, not keep a stale 1.
       generated: file.generated ? 1 : 0,
+      bulkExtractionInputs: file.bulkExtractionInputs ?? null,
     });
   }
 
@@ -4429,6 +4435,16 @@ export class QueryBuilder {
     }
     const rows = this.stmts.getAllFiles.all() as FileRow[];
     return rows.map(rowToFileRecord);
+  }
+
+  /** Bulk reuse must prove how each row was extracted, not when it was written. */
+  getAllFilesWithBulkInputs(): FileRecordWithBulkInputs[] {
+    this.stmts.getAllFiles ??= this.db.prepare('SELECT * FROM files ORDER BY path');
+    const rows = this.stmts.getAllFiles.all() as Array<FileRow & { bulk_extraction_inputs: string | null }>;
+    return rows.map((row) => ({
+      ...rowToFileRecord(row),
+      bulkExtractionInputs: row.bulk_extraction_inputs ?? undefined,
+    }));
   }
 
   /** Keyset page in inventory order, fully read before returning to the caller. */
@@ -4755,6 +4771,12 @@ export class QueryBuilder {
     }
     const rows = this.stmts.getAllFilePaths.all() as Array<{ path: string }>;
     return rows.map((r) => r.path);
+  }
+
+  /** Honor the path-based Python module rules even when a language override is set. */
+  getPythonFilePaths(): string[] {
+    this.stmts.getPythonFilePaths ??= this.db.prepare("SELECT path FROM files WHERE path GLOB '*.py' ORDER BY path");
+    return (this.stmts.getPythonFilePaths.all() as Array<{ path: string }>).map((row) => row.path);
   }
 
   /**
