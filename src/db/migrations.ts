@@ -10,7 +10,7 @@ import { referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './referen
 /**
  * Current schema version
  */
-export const CURRENT_SCHEMA_VERSION = 16;
+export const CURRENT_SCHEMA_VERSION = 17;
 
 /**
  * Migration definition
@@ -313,6 +313,17 @@ const migrations: Migration[] = [
       db.exec(`
         CREATE INDEX IF NOT EXISTS idx_unresolved_failed_module_member ON unresolved_refs(status, ${MEMBER_TAIL_SQL}) WHERE ${MODULE_PARKED_SQL};
       `);
+    },
+  },
+  {
+    version: 17,
+    description: 'Record bulk extraction inputs and index Python source paths',
+    up: (db) => {
+      const columns = db.prepare('PRAGMA table_info(files)').all() as Array<{ name: string }>;
+      if (!columns.some(({ name }) => name === 'bulk_extraction_inputs')) {
+        db.exec('ALTER TABLE files ADD COLUMN bulk_extraction_inputs TEXT');
+      }
+      db.exec("CREATE INDEX IF NOT EXISTS idx_files_python_path ON files(path) WHERE path GLOB '*.py'");
     },
   },
 ];

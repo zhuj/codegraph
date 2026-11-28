@@ -52,7 +52,7 @@ import { resolveAliasBinding } from './alias-binding';
 import { readCargoWorkspaceCrateMap } from './frameworks/cargo-workspace';
 import { detectFrameworks, getAllFrameworkResolvers, getResolvingFrameworks } from './frameworks';
 import { clearDeclaredDependencies } from './frameworks/package-deps';
-import { synthesizeCallbackEdges } from './callback-synthesizer';
+import { RegistryInputCache, synthesizeCallbackEdges } from './callback-synthesizer';
 import { createYielder, type MaybeYield } from './cooperative-yield';
 import { FlowChange, planParameterFlows } from './parameter-flow';
 import { MAX_SOURCE_FILE_SIZE_BYTES, readSourceText } from '../file-limits';
@@ -1076,6 +1076,7 @@ export class ReferenceResolver {
       getAllFiles: () => {
         return this.queries.getAllFilePaths();
       },
+      getPythonFiles: () => this.queries.getPythonFilePaths(),
 
       listDirectories: (relativePath: string) => {
         reportCurrentDirectory(relativePath);
@@ -3199,7 +3200,11 @@ export class ReferenceResolver {
         onSynthesisProgress,
         pool,
         parallel?.backpressure,
-        buildDeferredIndexes
+        buildDeferredIndexes,
+        // Cache only registry syntax, keyed by exact source text. Re-running
+        // graph resolution is still necessary: unrelated files can replace a
+        // target, even when the dispatcher text is unchanged.
+        pool ? undefined : (this.registryInputs ??= new RegistryInputCache())
       );
     } catch {
       // synthesis is additive and optional; ignore failures
@@ -3268,17 +3273,21 @@ export class ReferenceResolver {
     return changed;
   }
 
+  private registryInputs?: RegistryInputCache;
+
   /** Replace synthesis only after every base-resolution pass has finished. */
   async refreshSynthesis(
     dbPath: string,
     onProgress?: (done: number, total: number) => void,
-    backpressure?: () => Promise<void> | null
+    backpressure?: () => Promise<void> | null,
+    options?: { reuseRegistryInputs: boolean }
   ): Promise<number> {
     this.clearCaches();
     const stage = new SynthesisStage(dbPath);
     try {
       const fresh = new ReferenceResolver(this.projectRoot, stage.queries);
-      const count = await synthesizeCallbackEdges(stage.queries, fresh.context, onProgress, null, backpressure);
+      const inputs = options?.reuseRegistryInputs ? (this.registryInputs ??= new RegistryInputCache()) : undefined;
+      const count = await synthesizeCallbackEdges(stage.queries, fresh.context, onProgress, null, backpressure, undefined, inputs);
       await stage.publish(backpressure);
       return count;
     } finally {
@@ -3403,10 +3412,14 @@ export class ReferenceResolver {
     return pythonPackageImporters(this.context, initFiles);
   }
 
-  /** The resolution context, reading build configs from disk rather than the file cache. */
+  /** Probe and read build configs from disk rather than the per-pass caches. */
   private diskContext(): ResolutionContext {
     return {
       ...this.context,
+      fileExists: (filePath: string) => {
+        const abs = lexicalPathWithinRoot(this.projectRoot, filePath);
+        return abs !== null && fs.existsSync(abs);
+      },
       readFile: (filePath: string) => {
         try {
           const abs = path.join(this.projectRoot, filePath);

@@ -771,7 +771,12 @@ export class MCPServer {
         if (older === 'stopped') releaseWriterLock(root);
       }
     };
-    await runLocalHandshakeProxy({ getDaemonSocket, makeEngine: () => makeFallbackEngine(root), root });
+    await runLocalHandshakeProxy({
+      getDaemonSocket,
+      makeEngine: () => makeFallbackEngine(root),
+      root,
+      startPath: this.projectPath ?? process.cwd(),
+    });
   }
 
   /** Standard SIGINT/SIGTERM handlers that route to our `stop()` (direct mode). */

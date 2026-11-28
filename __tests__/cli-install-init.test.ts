@@ -32,6 +32,10 @@ function runCodegraph(args: string[], cwd: string): RunResult {
       encoding: 'utf-8',
       env: {
         ...process.env,
+        // The host can place TMPDIR under its real home, which might itself
+        // have an index. Bound implicit workspace discovery to this fixture.
+        HOME: path.dirname(cwd),
+        USERPROFILE: path.dirname(cwd),
         CODEGRAPH_NO_DAEMON: '1',
         CODEGRAPH_TELEMETRY: '0',
         DO_NOT_TRACK: '1',
