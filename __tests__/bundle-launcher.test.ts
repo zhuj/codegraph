@@ -212,9 +212,7 @@ describe('bundled Bun integrity (#2780)', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codegraph-bun-download-'));
     roots.push(root);
     const site = path.join(root, 'site');
-    const work = path.join(root, 'work');
     fs.mkdirSync(path.join(site, dist), { recursive: true });
-    fs.mkdirSync(work);
     fs.writeFileSync(path.join(site, dist, runtime), '#!/bin/sh\n');
     const archive = `${dist}.zip`;
     const arg = (n: number) => windows ? `$(cygpath -u "$${n}")` : `$${n}`;
@@ -229,10 +227,14 @@ describe('bundled Bun integrity (#2780)', () => {
     const published = sums(sha, archive);
     if (published !== undefined) fs.writeFileSync(path.join(site, 'SHASUMS256.txt'), published);
     const step = recipe.slice(recipe.indexOf('# 1. Download'), recipe.indexOf('# 2. Build'));
-    const result = shell(`set -euo pipefail
+    function run(version = '1.4.4') {
+      const work = fs.mkdtempSync(path.join(root, 'work-'));
+      const result = shell(`set -euo pipefail
 WORK="${arg(1)}"
 SITE="${arg(2)}"
-TARGET="$3" OSFAM="\${3%-*}" BUN_VERSION=1.4.4
+ROOT="${arg(3)}"
+TARGET="$4" OSFAM="\${4%-*}" BUN_VERSION="$5"
+unset CODEGRAPH_BUN_CACHE_DIR
 curl() {
   local url='' out=''
   while [ $# -gt 0 ]; do
@@ -242,11 +244,12 @@ curl() {
   cp "$SITE/\${url##*/}" "$out"
 }
 ${step}
-printf 'BUN_BIN=%s\\n' "$BUN_BIN"`, [work, site, target]);
-    const urls = fs.existsSync(path.join(work, 'urls'))
-      ? fs.readFileSync(path.join(work, 'urls'), 'utf8').trim().split('\n')
-      : [];
-    return { result, work, urls };
+printf 'BUN_BIN=%s\\n' "$BUN_BIN"`, [work, site, root, target, version]);
+      const log = path.join(work, 'urls');
+      const urls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+      return { result, work, urls };
+    }
+    return { ...run(), run, site, cachedArchive: path.join(root, '.tmp', 'bun-downloads', '1.4.4', archive) };
   }
 
   it.each(targets)('verifies and unpacks the official %s runtime', (target, dist, runtime) => {
@@ -261,6 +264,36 @@ printf 'BUN_BIN=%s\\n' "$BUN_BIN"`, [work, site, target]);
     expect(result.stdout.trim().split(/\r?\n/).pop()).toMatch(`/${dist}/${runtime}`);
   });
 
+  it('reuses a verified ZIP for the same version and downloads a different version', () => {
+    const fixture = download(targets[3], (sha, archive) => `${sha}  ${archive}\n`);
+    expect(fixture.result.status, fixture.result.stderr).toBe(0);
+
+    const warm = fixture.run();
+    expect(warm.result.status, warm.result.stderr).toBe(0);
+    expect(warm.urls).toEqual([`${release}/SHASUMS256.txt`]);
+    expect(fs.existsSync(path.join(warm.work, targets[3][1], targets[3][2]))).toBe(true);
+
+    const otherVersion = fixture.run('1.4.5');
+    expect(otherVersion.result.status, otherVersion.result.stderr).toBe(0);
+    expect(otherVersion.urls).toContain(`${release.replace('1.4.4', '1.4.5')}/${targets[3][1]}.zip`);
+  });
+
+  it('redownloads a corrupt cached ZIP but never trusts it without the published checksum', () => {
+    const fixture = download(targets[3], (sha, archive) => `${sha}  ${archive}\n`);
+    expect(fixture.result.status, fixture.result.stderr).toBe(0);
+    fs.writeFileSync(fixture.cachedArchive, 'corrupt');
+
+    const repaired = fixture.run();
+    expect(repaired.result.status, repaired.result.stderr).toBe(0);
+    expect(repaired.urls).toContain(`${release}/${targets[3][1]}.zip`);
+    expect(fs.readFileSync(fixture.cachedArchive)).toEqual(fs.readFileSync(path.join(fixture.site, `${targets[3][1]}.zip`)));
+
+    fs.unlinkSync(path.join(fixture.site, 'SHASUMS256.txt'));
+    const unverified = fixture.run();
+    expect(unverified.result.status).toBe(1);
+    expect(fs.existsSync(path.join(unverified.work, targets[3][1]))).toBe(false);
+  });
+
   const invalidSums: [string, (sha: string, archive: string) => string | undefined][] = [
     ['wrong digest', (_, archive) => `${'0'.repeat(64)}  ${archive}\n`],
     ['missing entry', (sha) => `${sha}  bun-linux-aarch64.zip\n`],
@@ -270,11 +303,12 @@ printf 'BUN_BIN=%s\\n' "$BUN_BIN"`, [work, site, target]);
   ];
   it.each(invalidSums)('refuses to unpack a Bun download with %s', (_, sums) => {
     const fixture = targets[3];
-    const { result, work, urls } = download(fixture, sums);
+    const { result, work, urls, cachedArchive } = download(fixture, sums);
     const archive = `${fixture[1]}.zip`;
     expect(result.status).toBe(1);
     expect(urls).toEqual([`${release}/${archive}`, `${release}/SHASUMS256.txt`]);
     expect(fs.existsSync(path.join(work, archive))).toBe(true);
     expect(fs.existsSync(path.join(work, fixture[1]))).toBe(false);
+    expect(fs.existsSync(cachedArchive)).toBe(false);
   });
 });
