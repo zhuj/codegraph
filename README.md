@@ -615,6 +615,11 @@ printed once when the operation finishes. Long paths are abbreviated to fit and
 terminal control characters are escaped. Redirected output keeps the existing
 plain, per-phase log format.
 
+`Resolving refs` measures reference batches, not the whole index build. After
+the batches finish, large runs may show **Rebuilding database indexes** before
+dynamic linking. **Resolving deferred links** and **Finalizing database** name
+the follow-up work without reporting a percentage when there is no known total.
+
 Linking retains its existing passes, coverage, ordering and confidence rules.
 Source-line slicing uses a bounded per-context cache, callback dispatchers are
 looked up by channel rather than repeatedly scanning the whole candidate list,

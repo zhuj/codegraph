@@ -9,12 +9,19 @@
  * phase with monotonic per-pass progress, and (b) that the advertised step
  * total stays in sync with the synthesizer's actual pass list.
  */
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { CodeGraph, IndexProgress } from '../src/index';
+import { DatabaseConnection } from '../src/db';
+import { ReferenceResolver } from '../src/resolution';
 import { SYNTH_PASSES, SYNTH_PROGRESS_STEPS } from '../src/resolution/callback-synthesizer';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 describe('synthesis progress ("Linking dynamic dispatch" phase)', () => {
   it('SYNTH_PROGRESS_STEPS matches the synthesizer’s actual step count', () => {
@@ -63,6 +70,53 @@ describe('synthesis progress ("Linking dynamic dispatch" phase)', () => {
       const lastResolving = events.map((e) => e.phase).lastIndexOf('resolving');
       const firstLinking = events.map((e) => e.phase).indexOf('linking');
       expect(firstLinking).toBeGreaterThan(lastResolving);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([true, false])('reports the tail before each unmeasured operation (bulk index rebuild: %s)', async (bulk) => {
+    vi.stubEnv('CODEGRAPH_NO_PARALLEL_RESOLVE', '1');
+    vi.stubEnv('CODEGRAPH_PARALLEL_RESOLVE_MIN', bulk ? '0' : '1000000');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-index-tail-progress-'));
+    const events: IndexProgress[] = [];
+    const observed: Array<IndexProgress | undefined> = [];
+    const rebuild = DatabaseConnection.prototype.endBulkRefLoad;
+    vi.spyOn(DatabaseConnection.prototype, 'endBulkRefLoad').mockImplementation(function (this: DatabaseConnection) {
+      observed.push(events.at(-1));
+      return rebuild.call(this);
+    });
+    const deferred = ReferenceResolver.prototype.resolveChainedCallsViaConformance;
+    vi.spyOn(ReferenceResolver.prototype, 'resolveChainedCallsViaConformance').mockImplementation(function (this: ReferenceResolver) {
+      observed.push(events.at(-1));
+      return deferred.call(this);
+    });
+    const finalize = DatabaseConnection.prototype.runMaintenance;
+    vi.spyOn(DatabaseConnection.prototype, 'runMaintenance').mockImplementation(function (this: DatabaseConnection) {
+      observed.push(events.at(-1));
+      return finalize.call(this);
+    });
+
+    try {
+      fs.writeFileSync(path.join(dir, 'a.ts'), 'function helper() {}\nexport function main() { helper(); }\n');
+      const cg = await CodeGraph.init(dir);
+      try {
+        expect((await cg.indexAll({ onProgress: (p) => events.push(p) })).success).toBe(true);
+      } finally { cg.close(); }
+
+      const tail = [
+        ...(bulk ? [{ phase: 'rebuilding-indexes', current: 0, total: 0 }] : []),
+        { phase: 'resolving-deferred', current: 0, total: 0 },
+        { phase: 'finalizing', current: 0, total: 0 },
+      ];
+      expect(observed).toEqual(tail);
+      expect(events.filter((event) => tail.some(({ phase }) => event.phase === phase))).toEqual(tail);
+      const phases = events.map((event) => event.phase);
+      if (bulk) {
+        expect(phases.indexOf('rebuilding-indexes')).toBeGreaterThan(phases.lastIndexOf('resolving'));
+        expect(phases.indexOf('rebuilding-indexes')).toBeLessThan(phases.indexOf('linking'));
+      }
+      expect(phases.indexOf('resolving-deferred')).toBeGreaterThan(phases.lastIndexOf('linking'));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
