@@ -10,7 +10,7 @@ cd your-project
 codegraph init      # creates .codegraph/ and builds the full graph — one step
 ```
 
-`codegraph init` discovers the nearest `.codegraph/` workspace up to your home directory, or creates one in the current directory if none exists, then builds its graph. It creates an editable `config.yaml` without replacing an existing one. To initialize a separate nested project, pass its path explicitly: `codegraph init .`.
+`codegraph init` creates a workspace in the current directory or at the explicit path you pass. It builds the graph and creates an editable `config.yaml` without replacing an existing one. If the target is inside another CodeGraph workspace, `init` refuses to run unless you pass `--force` to create a separate local index. To enroll the current subdirectory in the parent instead, run `codegraph index` without a path.
 
 ## Full vs. incremental
 

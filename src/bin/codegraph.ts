@@ -51,7 +51,7 @@ import '../compile-cache';
 import { Command, Option } from 'commander';
 import * as path from 'path';
 import * as fs from 'fs';
-import { getCodeGraphDir, makeGitignoreLocalOnly, isInitialized, hasSchemalessDb, hasForeignDbFile, unsafeConfiguredIndexRootReason, findNearestCodeGraphRoot, resolveWorkspaceRoot, planFrontload, isTaskNotification, isAgentMessage, isCrossSessionMessage, stripSystemReminders, hasStructuralKeyword, extractCodeTokens, capPromptHookInjection, codeGraphDirName, DEFAULT_CODEGRAPH_DIR } from '../directory';
+import { getCodeGraphDir, makeGitignoreLocalOnly, isInitialized, hasSchemalessDb, hasForeignDbFile, unsafeConfiguredIndexRootReason, findNearestCodeGraphRoot, canonicalProjectRoot, resolveWorkspaceRoot, planFrontload, isTaskNotification, isAgentMessage, isCrossSessionMessage, stripSystemReminders, hasStructuralKeyword, extractCodeTokens, capPromptHookInjection, codeGraphDirName, DEFAULT_CODEGRAPH_DIR } from '../directory';
 import { LockUnavailableError } from '../errors';
 import { extractProseCandidates } from '../search/identifier-segments';
 import { detectWorktreeIndexMismatch, worktreeMismatchWarning } from '../sync/worktree';
@@ -800,6 +800,15 @@ async function runInit(
       return;
     }
 
+    if (!options.force) {
+      const target = canonicalProjectRoot(projectPath);
+      const workspace = findNearestCodeGraphRoot(projectPath) ?? (target !== projectPath ? findNearestCodeGraphRoot(target) : null);
+      if (workspace && canonicalProjectRoot(workspace) !== target) {
+        throw new Error(`A parent CodeGraph workspace already exists at ${workspace}. ` +
+          'Use --force to create a separate index here, or run "codegraph index" from this directory to enroll it in the parent.');
+      }
+    }
+
     if (isInitialized(projectPath)) {
       if (options.initialDirectories !== undefined) {
         throw new Error('This workspace is already initialized. Use "codegraph config set directories" to change its scan roots.');
@@ -910,7 +919,7 @@ async function runInit(
   }
 }
 
-/** Keep explicit CLI paths as independent targets; only implicit cwd enrolls. */
+/** Only bare `index` from a descendant enrolls it in an ancestor workspace. */
 function nestedWorkspaceStart(pathArg?: string): string | null {
   if (pathArg) return null;
   const cwd = process.cwd();
@@ -920,12 +929,12 @@ function nestedWorkspaceStart(pathArg?: string): string | null {
 
 async function registerFromCli(
   start: string,
-  options: { allowInitialize: boolean; quiet?: boolean; verbose?: boolean }
-): Promise<string | null> {
+  options: { quiet?: boolean; verbose?: boolean }
+): Promise<void> {
   try {
     const { registerWorkspace } = await import('../workspace-registration');
     const result = await registerWorkspace(start, {
-      allowInitialize: options.allowInitialize,
+      allowInitialize: false,
       onProgress: options.verbose && !options.quiet ? createVerboseProgress() : undefined,
     });
     if (!options.quiet) {
@@ -933,11 +942,9 @@ async function registerFromCli(
       const changes = result.filesAdded + result.filesModified;
       info(`${summary} ${result.directory} in ${result.workspaceRoot} (${formatNumber(changes)} updated ${changes === 1 ? 'file' : 'files'}).`);
     }
-    return result.workspaceRoot;
   } catch (err) {
     error(`Failed to register workspace directory: ${err instanceof Error ? err.message : String(err)}`);
     process.exitCode = 1;
-    return null;
   }
 }
 
@@ -948,35 +955,24 @@ program
   .command('init [path]')
   .description('Initialize CodeGraph in a project directory and build the initial index')
   .option('-i, --index', 'Deprecated: indexing now runs by default; flag accepted for backward compatibility')
-  .option('-f, --force', 'Initialize even if the path looks like your home directory or a filesystem root')
+  .option('-f, --force', 'Allow a separate nested index, or initialize at a home directory or filesystem root')
   .option('-v, --verbose', 'Show detailed worker lifecycle and memory info')
   .option('-y, --yes', 'Non-interactive: skip every prompt and take the defaults (for scripts / CI / container bootstraps)')
   .option('--local-only', 'Keep .codegraph/ out of git entirely: its .gitignore ignores itself too. Also converts an initialized project')
   .option('--scan-directory <directory>', 'Add a workspace-relative initial scan directory; repeat for multiple roots',
     (directory: string, directories: string[] = []) => [...directories, directory])
-  .option('--empty-allowed-paths', 'Initialize an empty index with no selected scan directories')
+  .option('--empty', 'Initialize an empty index with no selected scan directories')
   .action(async (pathArg: string | undefined, options: {
     index?: boolean; force?: boolean; verbose?: boolean; yes?: boolean; localOnly?: boolean;
-    scanDirectory?: string[]; emptyAllowedPaths?: boolean;
+    scanDirectory?: string[]; empty?: boolean;
   }) => {
-    if (options.emptyAllowedPaths && options.scanDirectory) {
-      error('Cannot combine --empty-allowed-paths with --scan-directory.');
+    if (options.empty && options.scanDirectory) {
+      error('Cannot combine --empty with --scan-directory.');
       process.exitCode = 1;
       return;
     }
-    const initialDirectories = options.emptyAllowedPaths ? [] : options.scanDirectory;
-    const nested = nestedWorkspaceStart(pathArg);
-    if (nested) {
-      if (initialDirectories !== undefined) {
-        error('Initial scan flags apply to a workspace root. Specify an explicit init path to create a separate workspace.');
-        process.exitCode = 1;
-        return;
-      }
-      const root = await registerFromCli(nested, { allowInitialize: true, verbose: options.verbose });
-      if (root && options.localOnly) applyLocalOnlyGitignore(await importESM('@clack/prompts'), root);
-      return;
-    }
-    await runInit(pathArg ? path.resolve(pathArg) : resolveProjectPath(), { ...options, initialDirectories });
+    const initialDirectories = options.empty ? [] : options.scanDirectory;
+    await runInit(path.resolve(pathArg ?? process.cwd()), { ...options, initialDirectories });
   });
 
 registerConfigCommand(program);
@@ -1055,7 +1051,7 @@ program
   .action(async (pathArg: string | undefined, options: { force?: boolean; quiet?: boolean; verbose?: boolean; resume?: boolean }) => {
     const nested = options.resume ? null : nestedWorkspaceStart(pathArg);
     if (nested) {
-      await registerFromCli(nested, { allowInitialize: false, quiet: options.quiet, verbose: options.verbose });
+      await registerFromCli(nested, options);
       return;
     }
     // An EXPLICIT path names the project to rebuild — it is never a hint to go
@@ -1082,7 +1078,7 @@ program
         error(`CodeGraph not initialized in ${projectPath}`);
         const ancestor = pathArg ? resolveProjectPath(pathArg) : projectPath;
         if (ancestor !== projectPath) {
-          info(`The nearest initialized project is ${ancestor} — pass that path to rebuild it, or run "codegraph init" in ${projectPath} to index it on its own.`);
+          info(`The nearest workspace is ${ancestor} — pass that path to rebuild it, or run "codegraph init --force" in ${projectPath} to create a separate index.`);
         } else {
           info('Run "codegraph init" first');
         }

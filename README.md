@@ -738,15 +738,15 @@ that drive the graph directly: `DatabaseConnection`, `QueryBuilder`,
 ## Configuration
 
 CodeGraph creates an editable `.codegraph/config.yaml` when initializing a
-workspace. Commands run from a subdirectory search upward for the **first
-`.codegraph` directory or directory symlink**, stopping **before your home
-directory**. The per-user `~/.codegraph` directory is skipped. Projects outside
-your home directory search up to their filesystem root. A nearer workspace
-without a built index still takes precedence;
-run `codegraph init` there to initialize it. If no marker is found, **the current
-directory is the workspace** and `codegraph init` creates `.codegraph` there.
-CLI commands, MCP startup, and prompt hooks share this rule; indexed child
-projects remain available through an explicit `projectPath`.
+workspace. Commands that operate on an existing workspace search upward for the
+**first `.codegraph` directory or directory symlink**, stopping **before your
+home directory**. The per-user `~/.codegraph` directory is skipped. Projects
+outside your home directory search up to their filesystem root. A nearer
+workspace without a built index still takes precedence; run `codegraph init`
+at that workspace root to initialize it. If no marker is found, `codegraph
+init` creates `.codegraph` in the current directory. MCP startup and prompt
+hooks also use the upward search; indexed child projects remain available
+through an explicit `projectPath`.
 
 ```yaml
 # .codegraph/config.yaml
@@ -795,16 +795,16 @@ target that exact path.
 
 ```bash
 codegraph init --scan-directory packages/web --scan-directory packages/api
-codegraph init --empty-allowed-paths   # Or start with a valid, empty index
+codegraph init --empty   # Or start with a valid, empty index
 ```
 
-From a descendant of an existing workspace, run bare `codegraph init` or
-`codegraph index` to add the current directory to the parent workspace and
-index its newly covered files. It doesn't create a second index, broaden past
-the current directory, or override your ignore rules. A path already covered
-by an allowed directory (including `.`) doesn't need to be added. Run `index`
-at the workspace root or pass that root explicitly for a full rebuild. To
-create a separate workspace in the current subdirectory, use `codegraph init .`.
+From a descendant of an existing workspace, `codegraph init` refuses to run
+unless you pass `--force`, which creates a separate local workspace and index.
+To add the current directory to the parent workspace and index its newly
+covered files instead, run bare `codegraph index`. It won't create a second
+index or override your ignore rules. A path already covered by an allowed
+directory (including `.`) doesn't need to be added. Run `index` at the workspace
+root or pass that root explicitly for a full rebuild.
 
 ### Edit the workspace from the CLI
 
@@ -832,9 +832,9 @@ Opening an MCP session from a subdirectory selects the same nearest workspace
 without enrolling the directory. To enable explicit enrollment, include
 `register` in the server's `CODEGRAPH_MCP_TOOLS` (for example,
 `explore,register`). Call `codegraph_register` to enroll the current directory
-or an explicit directory within the selected workspace, just like nested CLI
-`init`. Keep client approval enabled for this write operation. If your client
-already auto-approves CodeGraph tools with a wildcard, replace it with explicit
+or an explicit directory within the selected workspace, like running bare CLI
+`index` from a descendant. Keep client approval enabled for this write operation.
+If your client already auto-approves CodeGraph tools with a wildcard, replace it with explicit
 read-tool entries before enabling registration. A daemon started without
 `register` must be restarted with the opt-in before it can accept the call.
 
