@@ -163,4 +163,30 @@ describe('codegraph index --resume', () => {
     expect(marker()).toBe('complete');
     expect(query((db) => db.getMetadata('resume_fixture_sentinel'))).toBeNull();
   });
+
+  it('does not certify full coverage when discovery cannot enter a new directory', async () => {
+    await interruptAfterStore();
+    const newDir = path.join(root, 'new-sources');
+    fs.mkdirSync(newDir);
+    fs.writeFileSync(path.join(newDir, 'late.ts'), 'export function late() {}\n');
+    const preload = path.join(fixture, 'fail-discovery.cjs');
+    fs.writeFileSync(preload, `
+      const fs = require('node:fs');
+      const readdir = fs.readdirSync;
+      fs.readdirSync = function (file, ...args) {
+        if (file === ${JSON.stringify(newDir)}) throw Object.assign(new Error('fixture discovery failure'), { code: 'EIO' });
+        return readdir(file, ...args);
+      };
+    `);
+
+    const failed = run(['--resume'], preload);
+    expect(failed.status, failed.out).toBe(1);
+    expect(failed.out).toContain('Could not verify full workspace coverage');
+    expect(marker()).toBe('indexing');
+
+    const retried = run();
+    expect(retried.status, retried.out).toBe(0);
+    expect(marker()).toBe('complete');
+    expect(query((db) => db.getFileByPath('new-sources/late.ts'))?.nodeCount).toBeGreaterThan(0);
+  });
 });

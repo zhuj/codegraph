@@ -192,13 +192,13 @@ describe('an index made before the lists (#3408)', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  /** Take the lists out of an index and set it back a schema version, as one an older release made. */
+  /** Model a fork v17 index, which already has extraction proof but not object-member lists. */
   function makeOlder(): void {
     const db = DatabaseConnection.open(path.join(dir, '.codegraph', 'codegraph.db'));
     db.getDb().exec(`DROP TRIGGER object_members_ai; DROP TRIGGER object_members_ad;
       DROP TABLE object_members_fts; DROP TABLE object_members;
       DELETE FROM schema_versions WHERE version >= 17;
-      INSERT OR IGNORE INTO schema_versions(version, applied_at, description) VALUES (16, 0, 'legacy fixture');`);
+      INSERT INTO schema_versions(version, applied_at, description) VALUES (17, 0, 'fork fixture');`);
     db.close();
   }
   const tables = (db: DatabaseConnection): string[] =>
@@ -213,6 +213,7 @@ describe('an index made before the lists (#3408)', () => {
 
     // Opened to read, as a query worker opens it: nothing is migrated, and nothing fails.
     const readOnly = DatabaseConnection.open(path.join(dir, '.codegraph', 'codegraph.db'), { readOnly: true });
+    expect(getCurrentVersion(readOnly.getDb())).toBe(17);
     expect(tables(readOnly)).toEqual([]);
     readOnly.close();
 
@@ -225,6 +226,8 @@ describe('an index made before the lists (#3408)', () => {
     const db = DatabaseConnection.open(path.join(dir, '.codegraph', 'codegraph.db'));
     expect(getCurrentVersion(db.getDb())).toBe(CURRENT_SCHEMA_VERSION);
     expect(tables(db)).toEqual(['object_members', 'object_members_ad', 'object_members_ai', 'object_members_fts']);
+    expect(db.getDb().prepare('SELECT bulk_extraction_inputs FROM files LIMIT 1').get())
+      .toEqual({ bulk_extraction_inputs: expect.any(String) });
     expect(db.getDb().prepare('SELECT count(*) AS c FROM object_members').get()).toEqual({ c: 0 });
     // The migration again changes nothing.
     db.getDb().exec('DELETE FROM schema_versions WHERE version >= 17');

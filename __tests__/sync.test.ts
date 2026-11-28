@@ -126,6 +126,74 @@ describe('Sync Module', () => {
     });
 
     describe('sync()', () => {
+      const hintedFile = 'src/index.ts';
+
+      async function replaceWithoutMetadataChange(replace: boolean) {
+        const source = path.join(testDir, hintedFile);
+        const fixedTime = new Date('2020-01-01T00:00:00Z');
+        fs.utimesSync(source, fixedTime, fixedTime);
+        await cg.sync();
+        const before = fs.statSync(source);
+        const next = replace ? `${source}.replacement` : source;
+        fs.writeFileSync(next, `export function world() { return 'world'; }`);
+        fs.utimesSync(next, fixedTime, fixedTime);
+        if (replace) fs.renameSync(next, source);
+        const after = fs.statSync(source);
+        expect([after.size, after.mtimeMs]).toEqual([before.size, before.mtimeMs]);
+      }
+
+      it.each([false, true])('checks unchanged-metadata source for an exact hint (replacement=%s)', async (replace) => {
+        await replaceWithoutMetadataChange(replace);
+
+        const result = await cg.sync({ paths: [hintedFile] });
+
+        expect(result.changedFilePaths).toEqual([hintedFile]);
+        expect(cg.getNodesInFile(hintedFile).map((node) => node.name)).toContain('world');
+        expect(cg.searchNodes('hello')).toHaveLength(0);
+        expect(cg.searchNodes('world')).toHaveLength(1);
+      });
+
+      it('verifies changes missed by default full sync when requested', async () => {
+        await replaceWithoutMetadataChange(true);
+        expect((await cg.sync()).filesModified).toBe(0);
+        expect(cg.searchNodes('hello')).toHaveLength(1);
+
+        const result = await cg.sync({ verifyContent: true });
+
+        expect(result.changedFilePaths).toEqual([hintedFile]);
+        expect(cg.searchNodes('hello')).toHaveLength(0);
+        expect(cg.searchNodes('world')).toHaveLength(1);
+      });
+
+      it('still verifies an exact hint when a scan-scope edit widens sync', async () => {
+        await replaceWithoutMetadataChange(false);
+        fs.writeFileSync(path.join(testDir, 'codegraph.json'), JSON.stringify({ exclude: ['unused/**'] }));
+        fs.writeFileSync(path.join(testDir, 'src', 'unhinted.ts'), 'export function unhinted() {}');
+
+        const result = await cg.sync({ paths: [hintedFile] });
+
+        expect(result.addedFilePaths).toEqual(['src/unhinted.ts']);
+        expect(result.changedFilePaths).toContain(hintedFile);
+        expect(cg.searchNodes('world')).toHaveLength(1);
+      });
+
+      it.runIf(process.platform !== 'win32')('checks unchanged-metadata source for an exact watcher event', async () => {
+        fs.writeFileSync(path.join(testDir, '.codegraph', 'config.yaml'), 'directories: [.]\n');
+        await replaceWithoutMetadataChange(false);
+        const onSyncComplete = vi.fn();
+        try {
+          expect(cg.watch({ inertForTests: true, debounceMs: 20, onSyncComplete })).toBe(true);
+          __emitWatchEventForTests(testDir, hintedFile);
+
+          await vi.waitFor(() => expect(onSyncComplete).toHaveBeenCalled(), { timeout: 5000 });
+
+          expect(onSyncComplete).toHaveBeenCalledWith(expect.objectContaining({ filesChanged: 1 }));
+          expect(cg.searchNodes('world')).toHaveLength(1);
+        } finally {
+          cg.unwatch();
+        }
+      });
+
       it('rejects a live lock and applies the pending edit after release (#1361)', async () => {
         const lockPath = path.join(testDir, '.codegraph', 'codegraph.lock');
         fs.writeFileSync(path.join(testDir, 'src', 'index.ts'),

@@ -50,6 +50,20 @@ describe('Python module resolution', () => {
       .map((n) => `${n!.name}@${n!.filePath.replace(/\\/g, '/')}`);
   }
 
+  it('does not materialize the whole file inventory for a no-change scoped sync', async () => {
+    write({ 'main.ts': 'export const main = 1;\n', 'other.ts': 'export const other = 2;\n' });
+    cg = await CodeGraph.init(tempDir, { index: true });
+    const paths = vi.spyOn(cg['queries'], 'getAllFilePaths');
+    try {
+      const result = await cg.sync({ paths: ['main.ts'] });
+
+      expect(result).toMatchObject({ filesChecked: 1, filesModified: 0 });
+      expect(paths).not.toHaveBeenCalled();
+    } finally {
+      paths.mockRestore();
+    }
+  });
+
   it('resolves an absolute dotted specifier to the module at a package root, not a same-named nested module', async () => {
     write({
       'pkg/__init__.py': '',
@@ -1157,6 +1171,24 @@ def test_go():
 
       const fresh = await freshEdges();
       expect(fresh).toContain('imports test_tools.py@tests/test_tools.py -> file:tools.py@lib/nsp/tools.py');
+      expect(pythonEdges(cg)).toEqual(fresh);
+    });
+
+    it('discovers setup.cfg added under an already indexed Python service during scoped sync', async () => {
+      const edge = 'imports main.py@main.py -> file:tools.py@services/api/lib/nsp/tools.py';
+      const config = 'services/api/setup.cfg';
+      write({
+        'services/api/lib/nsp/tools.py': 'def go():\n    return 1\n',
+        'main.py': 'import nsp.tools\n\ndef run():\n    nsp.tools.go()\n',
+      });
+      cg = await CodeGraph.init(tempDir, { index: true });
+      expect(pythonEdges(cg)).not.toContain(edge);
+
+      write({ [config]: '[metadata]\nname = api\n\n[options]\npackage_dir =\n    =lib\n' });
+      await cg.sync({ paths: [config] });
+
+      const fresh = await freshEdges();
+      expect(fresh).toContain(edge);
       expect(pythonEdges(cg)).toEqual(fresh);
     });
 

@@ -5,6 +5,7 @@ import * as path from 'path';
 import CodeGraph from '../src/index';
 import { DatabaseConnection } from '../src/db';
 import * as activity from '../src/progress-activity';
+import * as commentMask from '../src/resolution/strip-comments';
 import { MAX_SOURCE_FILE_SIZE_BYTES } from '../src/file-limits';
 
 describe('in-place indexAll', () => {
@@ -81,6 +82,36 @@ describe('in-place indexAll', () => {
     checkFts();
   });
 
+  it('reuses registry text across compatible reindexes without reusing resolved edges', async () => {
+    const dispatch = 'const actions = { first: handleA, second: handleB };\nexport function invoke(key: string) { actions[key](); }\n';
+    write('dispatch.ts', dispatch);
+    write('handlers.ts', 'export function handleA() {}\nexport function handleB() {}\n');
+    expect((await graph.indexAll()).success).toBe(true);
+    graph.close();
+    graph = CodeGraph.openSync(root);
+    const masks = vi.spyOn(commentMask, 'stripCommentsForRegex');
+    const dispatchScans = () => masks.mock.calls.filter(([source]) => source === dispatch).length;
+    const registryTargets = () => {
+      const caller = graph.getNodesInFile('dispatch.ts').find((node) => node.name === 'invoke');
+      if (!caller) throw new Error('Missing registry dispatcher');
+      return graph.getOutgoingEdges(caller.id).filter((edge) => edge.metadata?.synthesizedBy === 'object-registry')
+        .map((edge) => graph.getNode(edge.target)?.name).sort();
+    };
+    expect((await graph.indexAll()).success).toBe(true);
+    const coldScans = dispatchScans();
+    expect(registryTargets()).toEqual(['handleA', 'handleB']);
+    masks.mockClear();
+
+    expect((await graph.indexAll()).success).toBe(true);
+    expect(dispatchScans()).toBe(coldScans - 1);
+    expect(registryTargets()).toEqual(['handleA', 'handleB']);
+
+    write('handlers.ts', 'export function handleA() {}\nexport function departed() {}\n');
+    expect((await graph.indexAll()).success).toBe(true);
+    expect(registryTargets()).toEqual(['handleA']);
+    checkFts();
+  });
+
   it('replaces an unchanged file when its extension override changes', async () => {
     write('codegraph.json', JSON.stringify({ extensions: { '.custom': 'javascript' } }));
     write('entry.custom', 'export function stableName() {}\n');
@@ -124,7 +155,25 @@ describe('in-place indexAll', () => {
     checkFts();
   });
 
-  it('checks a file written by another indexing operation after the bulk stamp', async () => {
+  it('invalidates reuse when a gate activates above the manifest that decides a route', async () => {
+    const route = 'apps/web/app/api/check/route.ts';
+    write('package.json', JSON.stringify({ dependencies: { react: '*' } }));
+    write('next.config.ts', 'export default {};\n');
+    write('apps/web/package.json', JSON.stringify({ dependencies: { 'expo-router': '*' } }));
+    write(route, 'export function GET() {}\n');
+    expect((await graph.indexAll()).success).toBe(true);
+    const names = graph['orchestrator'].getDetectedFrameworkNames();
+    expect(graph.getNodesInFile(route).map((node) => node.name)).toContain('GET /api/check');
+    write('apps/package.json', JSON.stringify({ dependencies: { next: '*' } }));
+
+    expect((await graph.indexAll()).success).toBe(true);
+
+    expect(graph['orchestrator'].getDetectedFrameworkNames()).toEqual(names);
+    expect(graph.getNodesInFile(route).map((node) => node.name)).not.toContain('GET /api/check');
+    checkFts();
+  });
+
+  it.each([0, -60_000])('checks a file written by another indexing operation (clock offset %d ms)', async (offset) => {
     const route = 'apps/web/app/api/check/route.ts';
     const previousAppSettings = JSON.stringify({ dependencies: { next: '*' } });
     write('package.json', JSON.stringify({ dependencies: { next: '*', 'expo-router': '*' } }));
@@ -135,7 +184,13 @@ describe('in-place indexAll', () => {
     write(route, 'export function GET() { return 1; }\n');
     graph.close();
     graph = CodeGraph.openSync(root);
-    expect((await graph.indexFiles([route])).success).toBe(true);
+    const now = Date.now;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + offset);
+    try {
+      expect((await graph.indexFiles([route])).success).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
     expect(graph.getNodesInFile(route).map((node) => node.name)).not.toContain('GET /api/check');
     write('apps/web/package.json', previousAppSettings);
     const bulkFts = vi.spyOn(DatabaseConnection.prototype, 'beginBulkNodeLoad');
@@ -168,6 +223,31 @@ describe('in-place indexAll', () => {
       expect(graph.getNodesInFile(`${file}.ts`).map((node) => node.name)).toContain(file);
     }
     expect(graph['queries'].getFileByPath('failed.ts')?.errors).toBeUndefined();
+    checkFts();
+  });
+
+  it('reparses legacy files without bulk extraction provenance after reopening', async () => {
+    write('entry.ts', 'export function currentExtraction() {}\n');
+    expect((await graph.indexAll()).success).toBe(true);
+    const db = graph['db'].getDb();
+    db.exec(`
+      DROP INDEX idx_files_python_path;
+      ALTER TABLE files DROP COLUMN bulk_extraction_inputs;
+      UPDATE schema_versions SET version = 17 WHERE version = 18;
+      UPDATE nodes SET name = 'staleExtraction' WHERE name = 'currentExtraction';
+    `);
+    // Old indexes can have a completed bulk stamp, but no way to prove how a row
+    // was written. The migration must not license reuse of the old extraction.
+    const key = 'bulk_extraction_inputs';
+    graph['queries'].setMetadata(key, `${graph['queries'].getMetadata(key)}:${Date.now()}`);
+    graph.close();
+    graph = CodeGraph.openSync(root);
+    expect(graph['db'].getDb().prepare("SELECT name FROM sqlite_master WHERE name = 'idx_files_python_path'").get())
+      .toEqual({ name: 'idx_files_python_path' });
+
+    expect((await graph.indexAll()).success).toBe(true);
+    expect(graph.getNodesInFile('entry.ts').map((node) => node.name)).toContain('currentExtraction');
+    expect(graph.getNodesInFile('entry.ts').map((node) => node.name)).not.toContain('staleExtraction');
     checkFts();
   });
 

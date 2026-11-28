@@ -70,12 +70,13 @@ afterAll(() => {
 /** An engine with a project open whose tool handler lists the static surface. */
 function fakeEngine(): MCPEngine {
   const handler = {
-    getTools: () => getStaticTools(),
+    getTools: ({ hasRegistrationScope }: { hasRegistrationScope?: boolean } = {}) => getStaticTools(hasRegistrationScope),
     execute: async () => ({ content: [{ type: 'text' as const, text: 'ok' }] }),
   };
   return {
     ensureInitialized: async () => { /* already open */ },
     hasDefaultCodeGraph: () => true,
+    isReadOnly: () => false,
     getProjectPath: () => indexedDir,
     retryInitializeSync: () => { /* nothing to retry */ },
     getToolHandler: () => handler,
@@ -83,7 +84,7 @@ function fakeEngine(): MCPEngine {
 }
 
 /** A session on `engine`, driven the way a transport drives it. */
-function connect(engine: MCPEngine) {
+function connect(engine: MCPEngine, explicitProjectPath?: string) {
   let handle: ((m: JsonRpcRequest | JsonRpcNotification) => Promise<void>) | null = null;
   const replies = new Map<unknown, any>();
   const transport: JsonRpcTransport = {
@@ -95,7 +96,7 @@ function connect(engine: MCPEngine) {
     sendResult(id, result) { replies.set(id, result); },
     sendError(id, code, message) { replies.set(id, { error: { code, message } }); },
   };
-  new MCPSession(transport, engine).start();
+  new MCPSession(transport, engine, { explicitProjectPath }).start();
   let nextId = 1;
   return async (method: string, params?: unknown): Promise<any> => {
     const id = nextId++;
@@ -166,8 +167,8 @@ describe('tools/list names our tools the way OpenCode lists them, for OpenCode a
       const expected = getStaticTools();
       expect(JSON.stringify(expected).match(BARE_TOOL_NAME)!.length).toBeGreaterThan(TOOL_NAMES.length);
 
-      const openCode = connect(engine);
-      const claude = connect(engine);
+      const openCode = connect(engine, indexedDir);
+      const claude = connect(engine, indexedDir);
       await openCode('initialize', initializeParams(OPENCODE, indexedDir));
       await claude('initialize', initializeParams(OTHER_CLIENTS[0], indexedDir));
       const listed: ToolDefinition[] = (await openCode('tools/list')).tools;
@@ -247,7 +248,7 @@ describe('the proxy\'s local handshake says what the session says (#1267)', () =
     try {
       for (const client of [OPENCODE, OTHER_CLIENTS[0]]) {
         const proxy = await proxyHandshake(client);
-        const request = connect(fakeEngine());
+        const request = connect(fakeEngine(), indexedDir);
         expect(proxy.init, client.name).toEqual(await request('initialize', initializeParams(client, indexedDir)));
         expect(proxy.list, client.name).toEqual(await request('tools/list'));
         if (client !== OPENCODE) continue;

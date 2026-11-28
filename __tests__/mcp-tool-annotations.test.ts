@@ -1,8 +1,7 @@
 /**
- * Read-only MCP ToolAnnotations on every codegraph tool (issue #1018).
+ * MCP ToolAnnotations on every codegraph tool (issue #1018).
  *
- * Every codegraph tool is query-only — it reads the pre-built index and never
- * mutates the workspace. Clients gate on this: Cursor's Ask mode refuses any MCP
+ * Query tools read the pre-built index. Clients gate on this: Cursor's Ask mode refuses any MCP
  * tool that doesn't advertise `readOnlyHint: true`, so without annotations the
  * codegraph tools were blocked there even though they only read.
  *
@@ -21,6 +20,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { ToolHandler, getStaticTools, tools, type ToolDefinition } from '../src/mcp/tools';
+import { REGISTER_TOOL } from '../src/mcp/registration-scope';
 import { CodeGraph } from '../src';
 
 const ENV = 'CODEGRAPH_MCP_TOOLS';
@@ -37,6 +37,16 @@ function expectReadOnly(tool: ToolDefinition): void {
   expect(tool.annotations!.openWorldHint).toBe(false);
 }
 
+function expectToolAnnotations(tool: ToolDefinition): void {
+  if (tool.name === REGISTER_TOOL) {
+    expect(tool.annotations).toEqual({
+      readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+    });
+  } else {
+    expectReadOnly(tool);
+  }
+}
+
 /** Assert the explore tool in a `tools/list` surface is marked always-load for Claude Code (#1696). */
 function expectExploreAlwaysLoad(surface: ToolDefinition[]): void {
   const explore = surface.find((t) => t.name === 'codegraph_explore');
@@ -51,9 +61,9 @@ describe('Read-only annotations on the codegraph MCP tools (#1018)', () => {
     else process.env[ENV] = original;
   });
 
-  it('every tool in the master array is annotated read-only', () => {
+  it('annotates each tool in the master array with its read/write behavior', () => {
     expect(tools.length).toBeGreaterThan(0);
-    for (const tool of tools) expectReadOnly(tool);
+    for (const tool of tools) expectToolAnnotations(tool);
     expectExploreAlwaysLoad(tools);
   });
 
@@ -62,7 +72,7 @@ describe('Read-only annotations on the codegraph MCP tools (#1018)', () => {
     process.env[ENV] = ALL_TOOLS;
     const got = getStaticTools();
     expect(got.map((t) => t.name).sort()).toEqual(tools.map((t) => t.name).sort());
-    for (const tool of got) expectReadOnly(tool);
+    for (const tool of got) expectToolAnnotations(tool);
     expectExploreAlwaysLoad(got);
   });
 
@@ -73,7 +83,7 @@ describe('Read-only annotations on the codegraph MCP tools (#1018)', () => {
     const got = new ToolHandler(null).getTools();
     expect(got.length).toBe(tools.length);
     for (const tool of got) {
-      expectReadOnly(tool);
+      expectToolAnnotations(tool);
       // Sanity: this IS the clone path (projectPath got marked required).
       expect(tool.inputSchema.required ?? []).toContain('projectPath');
     }
@@ -106,7 +116,7 @@ describe('Live tool surface keeps annotations with a project open (#1018)', () =
     process.env[ENV] = ALL_TOOLS;
     const got = new ToolHandler(cg).getTools();
     expect(got.length).toBeGreaterThan(0);
-    for (const tool of got) expectReadOnly(tool);
+    for (const tool of got) expectToolAnnotations(tool);
 
     // explore's description is regenerated with a per-repo advisory-guidance
     // suffix via object spread; the annotation must survive that rewrite.

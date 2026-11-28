@@ -175,6 +175,23 @@ describe('codegraph index — full re-index keeps the graph populated (#874)', (
     expect(after.edges).toBeGreaterThan(0);
   });
 
+  it('keeps the SDK recreate lock until the first index completes or the graph closes', async () => {
+    CodeGraph.initSync(tempDir).close();
+    const lockFile = path.join(path.dirname(getDatabasePath(tempDir)), 'codegraph.lock');
+    const first = await CodeGraph.recreate(tempDir);
+    try {
+      expect(fs.existsSync(lockFile)).toBe(true);
+      await expect(CodeGraph.recreate(tempDir)).rejects.toThrow(/could not acquire file lock/i);
+      expect((await first.indexAll()).success).toBe(true);
+      expect(fs.existsSync(lockFile)).toBe(false);
+    } finally { first.close(); }
+
+    const second = await CodeGraph.recreate(tempDir);
+    expect(fs.existsSync(lockFile)).toBe(true);
+    second.close();
+    expect(fs.existsSync(lockFile)).toBe(false);
+  });
+
   it('refuses to recreate while a live daemon cannot be verified (#1325)', () => {
     runCodegraph(['init'], tempDir);
     const daemonPid = startDetachedProcess();

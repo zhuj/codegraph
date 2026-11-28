@@ -73,7 +73,8 @@ CREATE TABLE IF NOT EXISTS files (
     indexed_at INTEGER NOT NULL,
     node_count INTEGER DEFAULT 0,
     errors TEXT, -- JSON array
-    generated INTEGER NOT NULL DEFAULT 0
+    generated INTEGER NOT NULL DEFAULT 0,
+    bulk_extraction_inputs TEXT -- NULL outside a compatible bulk extraction
 );
 
 -- Unresolved References: References that need resolution after full indexing.
@@ -225,6 +226,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_identity
 -- proportional to the generated files, not to the repo.
 CREATE INDEX IF NOT EXISTS idx_files_language ON files(language);
 CREATE INDEX IF NOT EXISTS idx_files_modified_at ON files(modified_at);
+CREATE INDEX IF NOT EXISTS idx_files_python_path ON files(path) WHERE path GLOB '*.py';
 CREATE INDEX IF NOT EXISTS idx_files_generated ON files(path) WHERE generated = 1;
 
 -- Unresolved refs indexes

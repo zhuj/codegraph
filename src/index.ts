@@ -68,6 +68,16 @@ import { CodeGraphPackageVersion } from './mcp/version';
 import { extractSegmentSearchWords, segmentLookupVariants, splitIdentifierSegments } from './search/identifier-segments';
 import { createYielder } from './resolution/cooperative-yield';
 import { withoutObjectDataMembers } from './resolution/object-members';
+import {
+  INDEXED_SCOPE_KEY,
+  REGISTRATION_STATE_KEY,
+  createRegistrationResolver,
+  prepareWorkspaceRegistration,
+  workspaceRegistrationRequest,
+  type WorkspaceRegistrationOptions,
+  type WorkspaceRegistrationRequest,
+  type WorkspaceRegistrationResult,
+} from './workspace-registration';
 
 // Re-export types for consumers
 export * from './types';
@@ -147,6 +157,16 @@ export interface IndexOptions {
   paths?: string[];
 }
 
+/** Options for reconciling source files with an existing index. */
+export interface SyncOptions extends IndexOptions {
+  /**
+   * Hash in-scope source text during a full sync, even when size and mtime match.
+   * Exact `paths` are already verified; this option does not widen that scope.
+   * Oversize files still use a size stamp without reading their contents.
+   */
+  verifyContent?: boolean;
+}
+
 /**
  * Main CodeGraph class
  *
@@ -178,6 +198,13 @@ const FRAMEWORKS_SINCE_INDEX_KEY = 'frameworks_since_index';
  */
 const RESOLVER_FRAMEWORKS_AT_INDEX_KEY = 'resolver_frameworks_at_index';
 const INDEXING_EXTRACTION_VERSION_KEY = 'indexing_with_extraction_version';
+const ROOT_REGISTRATION_PENDING = 'workspace_registration_initial_index';
+
+type SyncMode = 'sync' | 'resume' | {
+  readonly registration: WorkspaceRegistrationRequest;
+  readonly onPrepared: (added: boolean) => void;
+};
+type IndexWriterMode = 'ordinary' | 'registration' | 'recreated';
 
 /** A JSON list of names from metadata, or null when absent or unreadable. */
 function parseNameList(value: string | null): string[] | null {
@@ -234,6 +261,7 @@ export class CodeGraph {
     db: DatabaseConnection,
     queries: QueryBuilder,
     projectRoot: string,
+    deferEngine = false,
     rebuildLock?: FileLock
   ) {
     this.db = db;
@@ -243,7 +271,7 @@ export class CodeGraph {
       path.join(getCodeGraphDir(projectRoot), 'codegraph.lock')
     );
     this.hasRebuildLock = rebuildLock !== undefined;
-    this.wireLayers();
+    this.wireLayers(deferEngine);
   }
 
   /**
@@ -252,7 +280,7 @@ export class CodeGraph {
    * can rebuild them against a fresh connection without duplicating the wiring.
    * The path-based `fileLock` is independent of the DB handle, so it stays put.
    */
-  private wireLayers(): void {
+  private wireLayers(deferEngine = false): void {
     // Down-weight the project name as a query term in search ranking — it names
     // the whole repo, not a symbol, so it has no discriminative value (#720).
     try {
@@ -318,7 +346,7 @@ export class CodeGraph {
 
     this.builtOrchestrator = null;
     this.builtResolver = null;
-    if (!this.db.readOnly) {
+    if (!this.db.readOnly && !deferEngine) {
       void this.orchestrator;
       void this.resolver;
     }
@@ -462,6 +490,10 @@ export class CodeGraph {
    * Initialize synchronously (without indexing)
    */
   static initSync(projectRoot: string): CodeGraph {
+    return CodeGraph.initializeSync(projectRoot);
+  }
+
+  private static initializeSync(projectRoot: string, deferEngine = false): CodeGraph {
     const resolvedRoot = path.resolve(projectRoot);
 
     // Check if already initialized
@@ -479,7 +511,58 @@ export class CodeGraph {
     const db = DatabaseConnection.initialize(dbPath);
     const queries = new QueryBuilder(db.getDb());
 
-    return new CodeGraph(db, queries, resolvedRoot);
+    return new CodeGraph(db, queries, resolvedRoot, deferEngine);
+  }
+
+  /** Internal entry point for the workspace registration service. */
+  static async registerWorkspaceDirectory(startPath: string, options: WorkspaceRegistrationOptions): Promise<WorkspaceRegistrationResult> {
+    const request = workspaceRegistrationRequest(startPath, options);
+    const { workspaceRoot, directory, validate } = request;
+    if (options.allowInitialize === false && !isInitialized(workspaceRoot)) {
+      throw new Error(`No initialized CodeGraph index in ${workspaceRoot}. Run "codegraph init" first.`);
+    }
+    if (!isInitialized(workspaceRoot)) fs.mkdirSync(getCodeGraphDir(workspaceRoot), { recursive: true });
+    const lock = new FileLock(path.join(getCodeGraphDir(workspaceRoot), 'codegraph.lock'));
+    try { lock.acquire(); } catch (error) {
+      throw new LockUnavailableError(`Could not acquire the workspace writer lock; retry when the index is available. ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
+      validate();
+      const initialized = !isInitialized(workspaceRoot);
+      if (initialized && options.allowInitialize === false) {
+        throw new Error(`No initialized CodeGraph index in ${workspaceRoot}. Run "codegraph init" first.`);
+      }
+      if (initialized && directory !== '.') ensureWorkspaceConfig(workspaceRoot, []);
+      const instance = initialized ? CodeGraph.initializeSync(workspaceRoot, true) :
+        CodeGraph.openSyncWithMode(workspaceRoot, { deferIndexRecovery: true }, true);
+      instance.fileLock = lock;
+      const base = { workspaceRoot, directory, initialized, added: false, filesAdded: 0, filesModified: 0 };
+      try {
+        if (directory === '.') {
+          if (!initialized && instance.queries.getMetadata(ROOT_REGISTRATION_PENDING) !== '1') return base;
+          instance.queries.setMetadata(ROOT_REGISTRATION_PENDING, '1');
+          await instance.recoverIndexes();
+          const result = await instance.indexAllWithMode(options, 'registration');
+          if (!result.success || instance.getIndexState() !== 'complete' ||
+            instance.queries.getMetadata(INDEXED_SCOPE_KEY) !== instance.orchestrator.scopeFingerprint()) {
+            throw new Error(result.errors[0]?.message ?? 'Initial indexing did not verify the full selection.');
+          }
+          instance.queries.setMetadata(ROOT_REGISTRATION_PENDING, '');
+          return { ...base, filesAdded: result.filesIndexed };
+        }
+        let added = false;
+        const result = await instance.syncWithMode(options, { registration: request, onPrepared: (value) => { added = value; } });
+        return { ...base, added, filesAdded: result.filesAdded, filesModified: result.filesModified };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(`Could not finish registering ${directory} in ${workspaceRoot}: ${reason} ` +
+          'Any workspace config change was retained; retry this registration or run "codegraph sync".', { cause: error });
+      } finally {
+        instance.destroy();
+      }
+    } finally {
+      lock.release();
+    }
   }
 
   /**
@@ -539,7 +622,7 @@ export class CodeGraph {
     // Inspect without migrations or index repair until sync holds the file lock.
     const instance = CodeGraph.openSync(projectRoot, { readOnly: true });
     try {
-      return await instance.syncWithMode(options, true);
+      return await instance.syncWithMode(options, 'resume');
     } finally {
       instance.destroy();
     }
@@ -567,7 +650,61 @@ export class CodeGraph {
   static async recreate(projectRoot: string): Promise<CodeGraph> {
     await initGrammars();
     const resolvedRoot = path.resolve(projectRoot);
+    const lock = CodeGraph.acquireRecreationLock(resolvedRoot);
+    try {
+      return CodeGraph.recreateLocked(resolvedRoot, lock);
+    } catch (error) {
+      lock.release();
+      throw error;
+    }
+  }
 
+  /** Rebuild and use the fresh index without releasing the writer lock between phases. */
+  static async withRecreatedIndex<T>(
+    projectRoot: string,
+    use: (graph: CodeGraph, index: (options?: IndexOptions) => Promise<IndexResult>) => Promise<T>
+  ): Promise<T> {
+    await initGrammars();
+    const resolvedRoot = path.resolve(projectRoot);
+    const lock = CodeGraph.acquireRecreationLock(resolvedRoot);
+    try {
+      const graph = CodeGraph.recreateLocked(resolvedRoot);
+      let active = true;
+      const pending = new Set<Promise<IndexResult>>();
+      const index = (options: IndexOptions = {}): Promise<IndexResult> => {
+        if (!active) return Promise.reject(new Error('The recreated index is outside its writer lock scope.'));
+        const work = graph.indexAllWithMode(options, 'recreated');
+        pending.add(work);
+        void work.then(() => pending.delete(work), () => pending.delete(work));
+        return work;
+      };
+      try {
+        return await use(graph, index);
+      } finally {
+        active = false;
+        // A callback that throws after starting work still cannot release the
+        // lock or close the database while that work is in flight.
+        await Promise.allSettled(pending);
+        graph.destroy();
+      }
+    } finally {
+      lock.release();
+    }
+  }
+
+  private static acquireRecreationLock(resolvedRoot: string): FileLock {
+    const dataDir = getCodeGraphDir(resolvedRoot);
+    if (!fs.statSync(dataDir, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(`CodeGraph not initialized in ${resolvedRoot}. Run init() first.`);
+    }
+    const lock = new FileLock(path.join(dataDir, 'codegraph.lock'));
+    try { lock.acquire(); } catch (error) {
+      throw new LockUnavailableError(`Could not acquire file lock - another process may be indexing. ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return lock;
+  }
+
+  private static recreateLocked(resolvedRoot: string, rebuildLock?: FileLock): CodeGraph {
     // Check if initialized — recreate REBUILDS an existing project; it is not a
     // first-time `init`.
     if (!isInitialized(resolvedRoot)) {
@@ -580,37 +717,25 @@ export class CodeGraph {
     loadWorkspaceConfig(resolvedRoot);
 
     const dbPath = getDatabasePath(resolvedRoot);
-    const lock = new FileLock(path.join(path.dirname(dbPath), 'codegraph.lock'));
     try {
-      lock.acquire();
-    } catch {
-      throw new LockUnavailableError('Could not acquire file lock - another process may be indexing');
-    }
-
-    try {
-      try {
-        removeDatabaseFiles(dbPath);
-      } catch (err) {
-        // POSIX unlinks an open file fine; this fires mainly on Windows when a
-        // live daemon/MCP server still holds the database. Turn the raw EBUSY into
-        // an actionable instruction instead of a generic failure.
-        const reason = err instanceof Error ? err.message : String(err);
-        throw new Error(
-          `Could not rebuild the index — the database file is in use (${reason}). ` +
-            `Stop any running CodeGraph MCP server/daemon for this project and retry, ` +
-            `or remove the ${path.dirname(dbPath)} directory and run "codegraph init".`
-        );
-      }
-
-      // Re-create an empty, freshly-schema'd database at the same path.
-      const db = DatabaseConnection.initialize(dbPath);
-      const queries = new QueryBuilder(db.getDb());
-
-      return new CodeGraph(db, queries, resolvedRoot, lock);
+      removeDatabaseFiles(dbPath);
     } catch (err) {
-      lock.release();
-      throw err;
+      // POSIX unlinks an open file fine; this fires mainly on Windows when a
+      // live daemon/MCP server still holds the database. Turn the raw EBUSY into
+      // an actionable instruction instead of a generic failure.
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Could not rebuild the index — the database file is in use (${reason}). ` +
+          `Stop any running CodeGraph MCP server/daemon for this project and retry, ` +
+          `or remove the ${path.dirname(dbPath)} directory and run "codegraph init".`
+      );
     }
+
+    // Re-create an empty, freshly-schema'd database at the same path.
+    const db = DatabaseConnection.initialize(dbPath);
+    const queries = new QueryBuilder(db.getDb());
+
+    return new CodeGraph(db, queries, resolvedRoot, false, rebuildLock);
   }
 
   /**
@@ -622,6 +747,10 @@ export class CodeGraph {
    * then awaits {@link recoverIndexes} before it relies on the project.
    */
   static openSync(projectRoot: string, options: Pick<OpenOptions, 'readOnly'> & { deferIndexRecovery?: boolean } = {}): CodeGraph {
+    return CodeGraph.openSyncWithMode(projectRoot, options, false);
+  }
+
+  private static openSyncWithMode(projectRoot: string, options: Pick<OpenOptions, 'readOnly'> & { deferIndexRecovery?: boolean }, deferEngine: boolean): CodeGraph {
     const resolvedRoot = path.resolve(projectRoot);
 
     // Check if initialized
@@ -640,7 +769,7 @@ export class CodeGraph {
     const db = DatabaseConnection.open(dbPath, { readOnly: options.readOnly, deferIndexRecovery: options.deferIndexRecovery });
     const queries = new QueryBuilder(db.getDb());
 
-    return new CodeGraph(db, queries, resolvedRoot);
+    return new CodeGraph(db, queries, resolvedRoot, deferEngine);
   }
 
   /**
@@ -707,10 +836,14 @@ export class CodeGraph {
    * Uses a mutex to prevent concurrent indexing operations.
    */
   async indexAll(options: IndexOptions = {}): Promise<IndexResult> {
+    return this.indexAllWithMode(options, 'ordinary');
+  }
+
+  private async indexAllWithMode(options: IndexOptions, mode: IndexWriterMode): Promise<IndexResult> {
     return this.indexMutex.withLock(() => withProgressActivity(options.activity, async () => {
       const startedAt = Date.now();
       try {
-        if (!this.hasRebuildLock) this.fileLock.acquire();
+        if (mode === 'ordinary' && !this.hasRebuildLock) this.fileLock.acquire();
       } catch {
         return { success: false, filesIndexed: 0, filesSkipped: 0, filesErrored: 0, nodesCreated: 0, edgesCreated: 0, errors: [{ message: 'Could not acquire file lock - another process may be indexing', severity: 'error' as const }], durationMs: 0 };
       }
@@ -775,6 +908,7 @@ export class CodeGraph {
           this.db.getDb().transaction(() => {
             this.queries.setMetadata(INDEXING_EXTRACTION_VERSION_KEY, compatible ? version : '');
             this.queries.setMetadata('index_state', 'indexing');
+            this.queries.setMetadata(INDEXED_SCOPE_KEY, '');
           })();
           if (!freshDb && priorState === 'complete' && priorVersion === version) {
             reusableInputs = this.queries.getMetadata(extractionInputsKey);
@@ -803,6 +937,7 @@ export class CodeGraph {
             walValve ? () => walValve!.backpressure() : undefined,
             {
               reusableInputs,
+              registration: mode === 'registration' ? { workspaceRoot: this.projectRoot, directory: '.', omitted: [], retry: false } : undefined,
               // With any pre-existing data, the store path must read and
               // delete to preserve incoming cross-file edges.
               storeWriter: freshDb ? { dbPath: this.db.getPath(), fastInit } : undefined,
@@ -1000,7 +1135,7 @@ export class CodeGraph {
           } catch { /* metadata is advisory — never fail an index over it */ }
         }
 
-        if (result.success && result.filesErrored === 0 &&
+        if (result.success && result.filesErrored === 0 && this.queries.getMetadata(INDEXED_SCOPE_KEY) &&
           (result.filesDiscovered === undefined || result.filesIndexed + result.filesSkipped >= result.filesDiscovered)) {
           this.orchestrator.finishGitIndexState(gitState, true);
         }
@@ -1028,12 +1163,12 @@ export class CodeGraph {
               });
             } else {
               if (extractedInputs !== null && !options.signal?.aborted) {
-                // A later sync does not publish this bulk-only stamp. Only
-                // files whose write can be ordered strictly before it are
-                // safe to reuse under these extraction inputs.
-                this.queries.setMetadata(extractionInputsKey, `${extractedInputs}:${Date.now()}`);
+                // A later sync may clear a file's proof but cannot publish
+                // these bulk extraction inputs.
+                this.queries.setMetadata(extractionInputsKey, extractedInputs);
               }
               this.queries.setMetadata('index_state', 'complete');
+              if (this.queries.getMetadata(INDEXED_SCOPE_KEY)) this.queries.setMetadata(REGISTRATION_STATE_KEY, '');
               if (discovered !== undefined) {
                 this.queries.setMetadata('index_files_discovered', String(discovered));
                 this.queries.setMetadata('index_files_accounted', String(accounted));
@@ -1066,7 +1201,7 @@ export class CodeGraph {
             this.db.getDb().pragma('journal_mode = WAL');
           } catch { /* connection may be closing */ }
         }
-        this.fileLock.release();
+        if (mode === 'ordinary') this.fileLock.release();
       }
     }));
   }
@@ -1106,7 +1241,7 @@ export class CodeGraph {
    */
   /** Indexed Python file paths — the before/after sets a sync diffs. */
   private pythonFilePaths(): Set<string> {
-    return new Set(this.queries.getAllFilePaths().filter((f) => f.endsWith('.py')));
+    return new Set(this.queries.getPythonFilePaths());
   }
 
   /** Record the Python package-root digest a later sync compares against. */
@@ -1183,10 +1318,10 @@ export class CodeGraph {
    * re-index: re-extracting every file a framework can touch would mean
    * re-parsing most of the project inside a watcher's sync.
    */
-  private followDetectedFrameworks(detected: string[]): void {
+  private followDetectedFrameworks(detected: string[], registration = false): void {
     const now = [...detected].sort();
     const resolverNow = [...this.resolver.getDetectedFrameworks()].sort();
-    if (now.join('\0') !== resolverNow.join('\0')) this.resolver.initialize();
+    if (now.join('\0') !== resolverNow.join('\0')) this.resolver.initialize(registration ? detected : undefined);
     try {
       const atIndex = parseNameList(this.queries.getMetadata(FRAMEWORKS_AT_INDEX_KEY));
       if (!atIndex) return; // indexed before this was recorded: nothing to compare with
@@ -1197,6 +1332,24 @@ export class CodeGraph {
         this.queries.setMetadata(FRAMEWORKS_SINCE_INDEX_KEY, value);
       }
     } catch { /* metadata is advisory */ }
+  }
+
+  /** Last recorded detection is the starting point for a bounded registration. */
+  private registrationFrameworks(): string[] {
+    const frameworks = new Set([
+      ...(parseNameList(this.queries.getMetadata(FRAMEWORKS_AT_INDEX_KEY)) ?? []),
+      ...(parseNameList(this.queries.getMetadata(RESOLVER_FRAMEWORKS_AT_INDEX_KEY)) ?? []),
+    ]);
+    const changes = this.queries.getMetadata(FRAMEWORKS_SINCE_INDEX_KEY);
+    if (changes) {
+      try {
+        const delta: unknown = JSON.parse(changes);
+        if (delta && typeof delta === 'object' && 'added' in delta && Array.isArray(delta.added)) {
+          for (const name of delta.added) if (typeof name === 'string') frameworks.add(name);
+        }
+      } catch { /* framework history is advisory */ }
+    }
+    return [...frameworks];
   }
 
   /**
@@ -1238,8 +1391,8 @@ export class CodeGraph {
     return added.size > 0 || removed.size > 0 ? { added: [...added].sort(), removed: [...removed].sort() } : null;
   }
 
-  async sync(options: IndexOptions = {}): Promise<SyncResult> {
-    return this.syncWithMode(options, false);
+  async sync(options: SyncOptions = {}): Promise<SyncResult> {
+    return this.syncWithMode(options, 'sync');
   }
 
   /** Called only with the sync writer lock held and the current database opened read-only. */
@@ -1269,7 +1422,9 @@ export class CodeGraph {
     this.wireLayers();
   }
 
-  private async syncWithMode(options: IndexOptions, resume: boolean): Promise<SyncResult> {
+  private async syncWithMode(options: SyncOptions, mode: SyncMode): Promise<SyncResult> {
+    const resume = mode === 'resume';
+    const registrationMode = typeof mode === 'object' ? mode : null;
     const {
       ESM_IMPORT_LANGUAGES,
       aliasMayName,
@@ -1293,7 +1448,7 @@ export class CodeGraph {
     return this.indexMutex.withLock(() => withProgressActivity(options.activity, async () => {
       const startedAt = Date.now();
       try {
-        this.fileLock.acquire();
+        if (!registrationMode) this.fileLock.acquire();
       } catch (err) {
         throw new LockUnavailableError(
           `Sync could not acquire the file lock; retry when the index is available. ${err instanceof Error ? err.message : String(err)}`
@@ -1311,7 +1466,7 @@ export class CodeGraph {
       try {
         this.reopenReplacedDatabase();
       } catch (err) {
-        this.fileLock.release();
+        if (!registrationMode) this.fileLock.release();
         throw new LockUnavailableError(
           `Sync could not open the rebuilt index yet; retry when the rebuild finishes. ${err instanceof Error ? err.message : String(err)}`
         );
@@ -1323,20 +1478,35 @@ export class CodeGraph {
           this.fileLock.release();
           throw error;
         }
-        options = { ...options, paths: undefined };
       }
+      const requestedPaths = resume ? undefined : options.paths;
       if (this.pendingFullReconcile) {
         // The lock above keeps sync out of a live rebuild. If the rebuild
         // stopped before indexAll set index_state, give the fresh empty file
         // a bounded grace period before reconciling it.
         if (this.getIndexState() === null && this.isFreshlyRecreated()) {
-          this.fileLock.release();
+          if (!registrationMode) this.fileLock.release();
           throw new LockUnavailableError('A rebuild of this index is in progress; retry when it finishes.');
         }
         // Cleared only once this run completes (below): a sync that throws
         // must leave the full catch-up for the next one.
-        options = { ...options, paths: undefined };
       }
+      const state = registrationMode ? this.getIndexState() : null;
+      const registration = registrationMode ? prepareWorkspaceRegistration({
+        request: registrationMode.registration,
+        queries: this.queries,
+        scopeFingerprint: (directories) => this.orchestrator.scopeFingerprint(directories),
+        indexHealthy: !this.pendingFullReconcile && (state === 'complete' || state === null),
+      }) : null;
+      if (registrationMode) {
+        if (!registration) return { filesChecked: 0, filesAdded: 0, filesModified: 0, filesRemoved: 0, nodesUpdated: 0, durationMs: 0 };
+        registrationMode.onPrepared(registration.added);
+        this.orchestrator.invalidateGitIndexState();
+        await this.recoverIndexes();
+        this.builtResolver = await createRegistrationResolver(this.projectRoot, this.queries, this.registrationFrameworks());
+      }
+      // Keep exact content hints even when a replaced index requires full discovery.
+      const scopedPaths = this.pendingFullReconcile ? undefined : requestedPaths;
       // Defer WAL auto-checkpointing for the whole incremental run, exactly
       // as indexAll does for the bulk path (#1231): sync's store loop and its
       // resolution passes churn the same FTS + secondary-index hot pages, and
@@ -1377,9 +1547,11 @@ export class CodeGraph {
         // timer-driven PASSIVE checkpoints ran, and a query-pool reader could
         // pin frames while the WAL grew without a bound.
         const backpressure = walValve ? () => walValve!.backpressure() : undefined;
-        const fullReconcile = !options.paths || options.paths.length === 0;
+        const scopeFingerprint = this.orchestrator.scopeFingerprint();
+        const useScopedPaths = !!scopedPaths?.length && this.queries.getMetadata(INDEXED_SCOPE_KEY) === scopeFingerprint;
+        const fullReconcile = !registration && !useScopedPaths;
         const recoveringIndex = fullReconcile && this.getIndexState() === 'indexing';
-        const gitState = this.orchestrator.beginGitIndexState(fullReconcile);
+        const gitState = registration ? null : this.orchestrator.beginGitIndexState(fullReconcile);
 
         const pythonFilesBefore = this.pythonFilePaths();
         // An interrupted index may have absorbed its changed files before
@@ -1395,7 +1567,7 @@ export class CodeGraph {
         const watchRoutes = this.resolver.hasNavigationRouters();
         let routesBefore = null as Node[] | null;
         const flowChange = this.resolver.trackParameterFlows();
-        const result = await this.orchestrator.sync(options.onProgress, options.paths, backpressure,
+        const result = await this.orchestrator.sync(options.onProgress, useScopedPaths ? scopedPaths : undefined, backpressure,
           (filePath, content) => {
             flowChange.before(filePath);
             if (watchRoutes && routesBefore === null) routesBefore = this.queries.getNodesByKind('route');
@@ -1405,11 +1577,12 @@ export class CodeGraph {
               refreshSynthesis = true;
               this.queries.setMetadata('synthesis_pending', '1');
             }
-          });
+          }, { verifyContent: options.verifyContent, verifyPaths: useScopedPaths ? undefined : requestedPaths, scopeFingerprint,
+            registration: registration ? { ...registration, knownFrameworks: this.resolver.getDetectedFrameworks() } : undefined });
 
         // Frameworks detected again because what detection read changed: the
         // passes below use the new set (#2516).
-        if (result.detectedFrameworks) this.followDetectedFrameworks(result.detectedFrameworks);
+        if (result.detectedFrameworks) this.followDetectedFrameworks(result.detectedFrameworks, registration !== null);
 
         // A component a tag in an unchanged file may render: `<Team />` links
         // to the `Team` this sync adds. The gate above reads each changed file
@@ -2075,9 +2248,12 @@ export class CodeGraph {
           }
         } catch { /* vocab is advisory — never fail a sync over it */ }
 
-        this.orchestrator.finishGitIndexState(gitState, fullReconcile, result.failedFilePaths);
+        const verifiedFullReconcile = fullReconcile && !!this.queries.getMetadata(INDEXED_SCOPE_KEY);
+        if (gitState && (!fullReconcile || verifiedFullReconcile)) {
+          this.orchestrator.finishGitIndexState(gitState, fullReconcile, result.failedFilePaths);
+        }
 
-        if (fullReconcile && result.filesChecked > 0) this.pendingFullReconcile = false;
+        if (verifiedFullReconcile && result.filesChecked > 0) this.pendingFullReconcile = false;
         // The config files this sync's resolution read join the snapshot, and
         // a changed one is recorded as it is now (#2977).
         this.stampModuleConfigSnapshotIfMoved();
@@ -2086,7 +2262,7 @@ export class CodeGraph {
         // Old unstamped interruptions can still use ordinary sync, but it must
         // not advertise their retained files as having current extraction.
         const failedPaths = result.failedFilePaths ?? [];
-        if (recoveringIndex && failedPaths.length === 0) {
+        if (recoveringIndex && verifiedFullReconcile && failedPaths.length === 0) {
           try {
             this.db.getDb().transaction(() => {
               if (this.queries.getMetadata(INDEXING_EXTRACTION_VERSION_KEY) === String(EXTRACTION_VERSION)) {
@@ -2105,6 +2281,14 @@ export class CodeGraph {
           throw new Error(`Source checks failed for ${failedPaths.length} file(s): ${failedPaths.slice(0, 3).join(', ')}. ` +
             'Fix the source errors and retry "codegraph index --resume".');
         }
+        if (resume && !verifiedFullReconcile) {
+          throw new Error('Could not verify full workspace coverage. Fix the source discovery errors and retry "codegraph index --resume".');
+        }
+        if (registration) registration.finish(result);
+        if (verifiedFullReconcile && failedPaths.length === 0) {
+          this.queries.setMetadata(REGISTRATION_STATE_KEY, '');
+          if (this.getIndexState() === 'complete') this.queries.setMetadata(ROOT_REGISTRATION_PENDING, '');
+        }
         // The whole sync, as for indexAll: resolution and linking included (#2334).
         result.durationMs = Date.now() - startedAt;
         return result;
@@ -2117,7 +2301,7 @@ export class CodeGraph {
         if (deferWal) {
           try { this.db.setWalAutocheckpoint(priorAutocheckpoint); } catch { /* connection may be closing */ }
         }
-        this.fileLock.release();
+        if (!registrationMode) this.fileLock.release();
       }
     }));
   }

@@ -10,7 +10,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync, type ExecFileSyncOptionsWithStringEncoding } from 'child_process';
 import {
   Language,
   FileRecord,
@@ -19,15 +19,15 @@ import {
   Edge,
   UnresolvedReference,
 } from '../types';
-import { QueryBuilder, NodeIdentity } from '../db/queries';
+import { QueryBuilder, NodeIdentity, type FileRecordWithBulkInputs } from '../db/queries';
 import { extractFromSource } from './tree-sitter';
 import { EXTRACTION_VERSION } from './extraction-version';
 import { ParseWorkerPool, parseWindowSize, resolveParsePoolSize, resolveParseTimeoutMs } from './parse-pool';
 import { readAheadInOrder } from './ordered-read-ahead';
-import { StoreWriter, StoreBundle, finalizeStoreBundle } from './store-writer';
-import { materializeKernelResult } from './kernel';
+import { StoreWriter, finalizeStoreBundle } from './store-writer';
+import { kernelRoutes, materializeKernelResult } from './kernel';
 import { detectGeneratedFile } from './generated-detection';
-import { detectLanguage, isSourceFile, isLanguageSupported, isFileLevelOnlyLanguage, initGrammars, loadGrammarsForLanguages, readGrammarWasmBytes, isMpegTransportStream, hasMpegTsExtension, MPEG_TS_SNIFF_BYTES, hasGrammarLoadFailure } from './grammars';
+import { detectLanguage, isSourceFile, isLanguageSupported, isFileLevelOnlyLanguage, isGrammarLoaded, initGrammars, loadGrammarsForLanguages, readGrammarWasmBytes, isMpegTransportStream, hasMpegTsExtension, MPEG_TS_SNIFF_BYTES, hasGrammarLoadFailure } from './grammars';
 import { loadExtensionOverrides, loadIncludeIgnoredPatterns, loadExcludePatterns, loadIncludePatterns, loadScanDirectories, matchesScanDirectories, getWorkspaceConfigPath, PROJECT_CONFIG_FILENAME } from '../project-config';
 import { isCodeGraphDataDir } from '../directory';
 import { logDebug, logWarn } from '../errors';
@@ -333,6 +333,39 @@ function failedDiscoveryCovers(failures: ReadonlySet<string>, filePath: string):
   return false;
 }
 
+export interface RegistrationScan {
+  readonly workspaceRoot: string;
+  readonly directory: string;
+  /** Previously enrolled roots that need no discovery or source verification. */
+  readonly omitted: readonly string[];
+  readonly retry: boolean;
+}
+
+function inRegistrationScan(rel: string, scan: RegistrationScan, isDirectory = false): boolean {
+  const clean = rel.replace(/\/$/, '');
+  return matchesScanDirectories(clean, [scan.directory], isDirectory) &&
+    !scan.omitted.some((dir) => clean === dir || clean.startsWith(dir + '/'));
+}
+
+function matchesSelection(rel: string, selected: readonly string[], scan?: RegistrationScan, isDirectory = false): boolean {
+  return matchesScanDirectories(rel, selected, isDirectory) && (!scan || inRegistrationScan(rel, scan, isDirectory));
+}
+
+/** Do not let a narrow scan follow an alias into unrelated files. */
+function registrationTargetAllowed(file: string, scan: RegistrationScan, isDirectory: boolean): boolean {
+  const rootDir = scan.workspaceRoot;
+  try {
+    const real = fs.realpathSync(file);
+    const rel = normalizePath(path.relative(rootDir, real));
+    if (!escapesRoot(rel) && (path.relative(real, file) === '' ? inRegistrationScan(rel, scan, isDirectory) :
+      rel === scan.directory || inRegistrationScan(rel, scan))) return true;
+    throw new Error(`Path resolves outside the selected registration subtree: ${path.relative(rootDir, file)}`);
+  } catch (error) {
+    if (isMissingPathError(error)) return false;
+    throw error;
+  }
+}
+
 /**
  * What framework detection found at a path, to tell later whether it changed:
  * a file's size and modification time, a folder's sub-folders, or '-' when
@@ -568,16 +601,18 @@ function isValidUtf8(buf: Buffer): boolean {
  * which `.gitignore` was at fault) and indexing continues instead of aborting.
  * Returns '' when there's nothing usable.
  */
-function readGitignorePatterns(giPath: string): string {
+function readGitignorePatterns(giPath: string, strict = false): string {
   let buf: Buffer;
   try {
     buf = readRegularFileSync(giPath);
-  } catch {
-    return ''; // unreadable (permissions / race), or no regular file — treat as absent
+  } catch (error) {
+    if (strict && !isMissingPathError(error) && (error as NodeJS.ErrnoException).code !== 'ENOTSUP') throw error;
+    return ''; // unreadable (permissions / race) — treat as absent
   }
   // A NUL byte never appears in real gitignore text, and a fatal UTF-8 decode
   // catches the rest. Such a file isn't ignore patterns at all.
   if (buf.includes(0) || !isValidUtf8(buf)) {
+    if (strict) throw new Error(`Cannot verify invalid ignore rules in ${giPath}`);
     logWarn(
       'Ignoring a .gitignore that is not valid UTF-8 text — it may have been encrypted ' +
         'in place by endpoint-security software. Indexing continues without it.',
@@ -605,6 +640,7 @@ function readGitignorePatterns(giPath: string): string {
     }
   }
   if (dropped > 0) {
+    if (strict) throw new Error(`Cannot verify unparseable ignore rules in ${giPath}`);
     logWarn(
       `Skipped ${dropped} unparseable pattern(s) in a .gitignore; the rest are applied.`,
       { file: giPath },
@@ -723,18 +759,18 @@ function readGitExcludeExtraPatterns(rootDir: string): string {
  * same way the indexer skips them (#1728). Each one is a path, not a pattern:
  * see {@link ScopeIgnore}.
  */
-function listGitIgnoredDirectories(rootDir: string, sink?: string[]): string[] {
+function listGitIgnoredDirectories(rootDir: string, sink?: string[], strict = false): string[] {
   try {
-    const out = execFileSync(
-      'git',
-      ['-C', rootDir, 'ls-files', '-z', '-o', '-i', '--exclude-standard', '--directory'],
+    const out = gitListing(
+      ['ls-files', '-z', '-o', '-i', '--exclude-standard', '--directory'],
       {
+        cwd: rootDir,
         encoding: 'utf8',
         timeout: 60_000,
         maxBuffer: 50 * 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
       },
+      strict
     );
     const dirs: string[] = [];
     for (const raw of out.split('\0')) {
@@ -747,7 +783,8 @@ function listGitIgnoredDirectories(rootDir: string, sink?: string[]): string[] {
       sink?.push(entry);
     }
     return dirs;
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
 }
@@ -762,12 +799,12 @@ function listGitIgnoredDirectories(rootDir: string, sink?: string[]): string[] {
  * doesn't make it project code; the explicit `.gitignore` negation is the only
  * opt-in).
  */
-export function buildDefaultIgnore(rootDir: string): Ignore {
+export function buildDefaultIgnore(rootDir: string, strict = false): Ignore {
   const ig = ignore().add(DEFAULT_IGNORE_PATTERNS);
   const projectRules = ignore();
   const rootGitignore = path.join(rootDir, '.gitignore');
-  if (fs.existsSync(rootGitignore)) {
-    const patterns = readGitignorePatterns(rootGitignore);
+  if (strict || fs.existsSync(rootGitignore)) {
+    const patterns = readGitignorePatterns(rootGitignore, strict);
     ig.add(patterns);
     projectRules.add(patterns);
   }
@@ -907,16 +944,17 @@ function collectIncludedFiles(
   { include, exclude, roots, overrides }: {
     include: Ignore; exclude: Ignore | null; roots: string[]; overrides: Record<string, Language>;
   },
-  onDiscoveryFailure?: OnDiscoveryFailure,
+  selection?: { scan?: RegistrationScan; onDiscoveryFailure?: OnDiscoveryFailure },
 ): Set<string> {
   const out = new Set<string>();
   const defaults = defaultsOnlyIgnore();
   const visited = new Set<string>();
   const selected = loadScanDirectories(rootDir);
+  const { scan, onDiscoveryFailure } = selection ?? {};
   const reportFailure = discoveryFailureReporter(rootDir, onDiscoveryFailure);
 
   const consider = (abs: string, rel: string, isDir: boolean): void => {
-    if (!matchesScanDirectories(rel, selected, isDir)) return;
+    if (!matchesSelection(rel, selected, scan, isDir)) return;
     if (isDir) {
       if (defaults.ignores(rel + '/')) return; // never node_modules/dist/… via include
       // An explicit `exclude` always wins over `include`; prune the whole subtree
@@ -937,6 +975,7 @@ function collectIncludedFiles(
   function walk(absDir: string): void {
     let realDir: string;
     try {
+      if (scan && !registrationTargetAllowed(absDir, scan, true)) return;
       realDir = walkRealpath(absDir);
     } catch (error) {
       reportFailure(absDir, error);
@@ -958,7 +997,11 @@ function collectIncludedFiles(
       const rel = normalizePath(path.relative(rootDir, abs));
       if (!rel || escapesRoot(rel)) continue;
       if (entry.isSymbolicLink()) {
+        if (!matchesSelection(rel, selected, scan, true)) continue;
+        if (scan && (defaults.ignores(rel) || exclude?.ignores(rel)) &&
+          (defaults.ignores(rel + '/') || exclude?.ignores(rel + '/'))) continue;
         try {
+          if (scan && !registrationTargetAllowed(abs, scan, true)) continue;
           const st = fs.statSync(fs.realpathSync(abs));
           consider(abs, rel, st.isDirectory());
         } catch (error) {
@@ -971,7 +1014,7 @@ function collectIncludedFiles(
   }
 
   for (const root of roots) {
-    if (!matchesScanDirectories(root, selected, true)) continue;
+    if (!matchesSelection(root, selected, scan, true)) continue;
     walk(root === '' ? rootDir : path.join(rootDir, root));
   }
   return out;
@@ -983,13 +1026,13 @@ function collectIncludedFiles(
  * roots, exclude, and overrides so both enumeration paths (git and filesystem
  * walk) add the same files.
  */
-function collectIncludedFilesForRoot(rootDir: string, onDiscoveryFailure?: OnDiscoveryFailure): Set<string> {
+function collectIncludedFilesForRoot(rootDir: string, onDiscoveryFailure?: OnDiscoveryFailure, scan?: RegistrationScan): Set<string> {
   const include = loadIncludeMatcher(rootDir);
   if (!include) return new Set();
   const roots = includeStaticRoots(loadIncludePatterns(rootDir));
   return collectIncludedFiles(rootDir, {
     include, roots, exclude: loadExcludeMatcher(rootDir), overrides: loadExtensionOverrides(rootDir),
-  }, onDiscoveryFailure);
+  }, { onDiscoveryFailure, scan });
 }
 
 /**
@@ -1014,15 +1057,16 @@ function isWholeCwdEntry(entry: string): boolean {
  * nested project repos live (a super-repo `.gitignore`s its child repos to keep
  * `git status` quiet; that does not make them third-party code). (#514)
  */
-function listIgnoredDirs(repoDir: string): string[] {
+function listIgnoredDirs(repoDir: string, strict = false): string[] {
   try {
-    const out = execFileSync(
-      'git',
+    const out = gitListing(
       ['ls-files', '-z', '-o', '-i', '--exclude-standard', '--directory'],
-      { cwd: repoDir, encoding: 'utf-8' as const, timeout: 30000, maxBuffer: 50 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'], windowsHide: true }
+      { cwd: repoDir, encoding: 'utf-8', timeout: 30000, maxBuffer: 50 * 1024 * 1024, windowsHide: true },
+      strict
     );
     return out.split('\0').filter((e) => e.endsWith('/') && !isWholeCwdEntry(e));
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
 }
@@ -1047,16 +1091,17 @@ const EMBEDDED_REPO_SEARCH_ENTRIES = 2000;
  *
  * Returns `'none'` when there is no `.git` entry here.
  */
-function classifyGitDir(absDir: string): 'embedded' | 'worktree' | 'none' {
+function classifyGitDir(absDir: string, strict = false): 'embedded' | 'worktree' | 'none' {
   let st: fs.Stats;
   try {
     st = fs.statSync(path.join(absDir, '.git'));
-  } catch {
+  } catch (error) {
+    if (strict && !isMissingPathError(error)) throw error;
     return 'none';
   }
   if (st.isDirectory()) return 'embedded';
   if (!st.isFile()) return 'none';
-  return gitFileNamesWorktree(path.join(absDir, '.git')) ? 'worktree' : 'embedded';
+  return gitFileNamesWorktree(path.join(absDir, '.git'), strict) ? 'worktree' : 'embedded';
 }
 
 /**
@@ -1064,16 +1109,17 @@ function classifyGitDir(absDir: string): 'embedded' | 'worktree' | 'none' {
  * An unreadable pointer, or a `.git` that is no file, is no worktree: the
  * folder is indexed, as before.
  */
-function gitFileNamesWorktree(gitFile: string): boolean {
+function gitFileNamesWorktree(gitFile: string, strict = false): boolean {
   try {
-    const gitdir = fs.readFileSync(gitFile, 'utf8').match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
+    const gitdir = readRegularFileSync(gitFile, 'utf8').match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
     // A worktree's gitdir lives under some repo's `.git/worktrees/<name>` —
     // either the top-level repo's (`.git/worktrees/`) or, for a worktree of a
     // submodule, that submodule's gitdir (`.git/modules/<module>/worktrees/`).
     // The optional `modules/<module>` segment covers the submodule case (#945).
     // Match both separators so a Windows-style pointer is recognized too.
     return !!gitdir && /(^|[\\/])\.git[\\/](modules[\\/][^\\/]+[\\/])?worktrees[\\/]/.test(gitdir);
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return false;
   }
 }
@@ -1154,7 +1200,7 @@ class LinkedWorktreeProbe {
  * from npm git-dependencies — that never makes it project code) and CodeGraph
  * data dirs. Depth- and entry-capped so a huge ignored tree can't stall the scan.
  */
-function findNestedGitRepos(absDir: string, relPrefix: string, canVisit?: (rel: string) => boolean): string[] {
+function findNestedGitRepos(absDir: string, relPrefix: string, canVisit?: (rel: string) => boolean, strict = false): string[] {
   const found: string[] = [];
   const defaults = defaultsOnlyIgnore();
   const queue: Array<{ abs: string; rel: string; depth: number }> = [
@@ -1165,10 +1211,11 @@ function findNestedGitRepos(absDir: string, relPrefix: string, canVisit?: (rel: 
     const { abs, rel, depth } = queue.shift()!;
     if (canVisit && !canVisit(rel)) continue;
     if (++examined > EMBEDDED_REPO_SEARCH_ENTRIES) {
+      if (strict) throw new Error(`Embedded repository discovery reached its entry limit under ${relPrefix}`);
       logDebug('Embedded-repo search entry cap hit — deeper repos (if any) not discovered', { under: relPrefix });
       break;
     }
-    const cls = classifyGitDir(abs);
+    const cls = classifyGitDir(abs, strict);
     if (cls === 'worktree') {
       continue; // a git worktree duplicates an already-indexed repo (#848) — skip
     }
@@ -1176,11 +1223,12 @@ function findNestedGitRepos(absDir: string, relPrefix: string, canVisit?: (rel: 
       found.push(rel);
       continue; // its own git handles everything below
     }
-    if (depth >= EMBEDDED_REPO_SEARCH_DEPTH) continue;
+    if (!strict && depth >= EMBEDDED_REPO_SEARCH_DEPTH) continue;
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(abs, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (strict && !isMissingPathError(error)) throw error;
       continue;
     }
     for (const entry of entries) {
@@ -1365,7 +1413,7 @@ export class ScopeIgnore {
  * LinkedWorktreeProbe). The scanner's needs no such check and makes no file
  * call per path.
  */
-export function buildScopeIgnore(rootDir: string, embeddedRoots?: Iterable<string>, ignoredEntries?: string[]): ScopeIgnore {
+export function buildScopeIgnore(rootDir: string, embeddedRoots?: Iterable<string>, ignoredEntries?: string[], strict = false): ScopeIgnore {
   const selected = loadScanDirectories(rootDir);
   const roots = embeddedRoots ? [...embeddedRoots] : discoverEmbeddedRepoRoots(rootDir);
   const include = loadIncludeMatcher(rootDir);
@@ -1374,12 +1422,12 @@ export function buildScopeIgnore(rootDir: string, embeddedRoots?: Iterable<strin
   // them, so nested `.gitignore` effects prune the watcher identically to the
   // indexer (#1728) — as literal paths, not patterns (#2849).
   return new ScopeIgnore(
-    buildDefaultIgnore(rootDir),
-    roots.map((root) => ({ root, matcher: buildDefaultIgnore(path.join(rootDir, root)) })),
+    buildDefaultIgnore(rootDir, strict),
+    roots.map((root) => ({ root, matcher: buildDefaultIgnore(path.join(rootDir, root), strict) })),
     loadExcludeMatcher(rootDir),
     include,
     include ? includeStaticRoots(loadIncludePatterns(rootDir)) : [],
-    new Set(listGitIgnoredDirectories(rootDir, ignoredEntries)),
+    new Set(listGitIgnoredDirectories(rootDir, ignoredEntries, strict)),
     // The scanner hands in the embedded roots it found, and filters a list
     // git made, which holds no worktree's files. Everyone else (the watcher,
     // a scoped sync) is handed single paths and has to ask.
@@ -1565,14 +1613,17 @@ export function includeIgnoredPatternFor(repoDir: string): string {
  * `services/` opts that whole subtree in at any recursion depth. Built-in
  * default excludes (`node_modules`, …) are always skipped.
  */
-function findIgnoredEmbeddedRepos(repoDir: string, includeIgnored: Ignore | null, prefix: string, selected: readonly string[] = ['.']): string[] {
+function findIgnoredEmbeddedRepos(repoDir: string, includeIgnored: Ignore | null, prefix: string, selected: readonly string[] = ['.'], scan?: RegistrationScan): string[] {
   if (!includeIgnored) return [];
   const defaults = defaultsOnlyIgnore();
+  const excluded = scan ? loadExcludeMatcher(scan.workspaceRoot) : null;
   const repos: string[] = [];
-  for (const dir of listIgnoredDirs(repoDir)) {
+  for (const dir of listIgnoredDirs(repoDir, scan !== undefined)) {
     if (defaults.ignores(dir)) continue;
     const nested = findNestedGitRepos(path.join(repoDir, dir), dir,
-      (rel) => matchesScanDirectories(prefix + rel, selected, true));
+      (rel) => matchesSelection(prefix + rel, selected, scan, true) &&
+        !excluded?.ignores(normalizePath(prefix + rel)) &&
+        (!scan || registrationTargetAllowed(path.join(repoDir, rel), scan, true)), scan !== undefined);
     if (includeIgnored.ignores(normalizePath(prefix + dir))) {
       // The whole ignored dir is opted in — every nested repo under it counts.
       repos.push(...nested);
@@ -1607,11 +1658,25 @@ function findIgnoredEmbeddedRepos(repoDir: string, includeIgnored: Ignore | null
  * — `-s` is the part that matters here, since gitlink detection reads the mode
  * bits, and embedded repos are reached through the gitlink recursion anyway.
  */
-function lsFilesStaged(gitOpts: Parameters<typeof execFileSync>[2]): string {
+class IncompleteGitListingError extends Error {}
+
+function gitListing(args: string[], opts: ExecFileSyncOptionsWithStringEncoding, strict: boolean): string {
+  if (!strict) return execFileSync('git', args, { ...opts, stdio: ['pipe', 'pipe', 'pipe'] });
+  // A zero exit can still report that some locations couldn't be read.
+  const result = spawnSync('git', args, { ...opts, stdio: ['pipe', 'pipe', 'pipe'] });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr.trim()}`);
+  if (result.stderr.trim()) throw new IncompleteGitListingError(result.stderr.trim());
+  return result.stdout;
+}
+
+function lsFilesStaged(gitOpts: ExecFileSyncOptionsWithStringEncoding, strict = false): string {
   try {
-    return execFileSync('git', ['ls-files', '-z', '-s', '-t', '--recurse-submodules'], gitOpts) as unknown as string;
-  } catch {
-    return execFileSync('git', ['ls-files', '-z', '-s', '-t'], gitOpts) as unknown as string;
+    return gitListing(['ls-files', '-z', '-s', '-t', '--recurse-submodules'], gitOpts, strict);
+  } catch (error) {
+    if (strict && (error instanceof IncompleteGitListingError || !(error instanceof Error) ||
+      !/unsupported option|can only be used/i.test(error.message))) throw error;
+    return gitListing(['ls-files', '-z', '-s', '-t'], gitOpts, strict);
   }
 }
 
@@ -1639,9 +1704,11 @@ function isGitlinkEntry(entry: string): boolean {
  * found) is recorded in `embeddedRoots` so callers can exempt its files from the
  * parent's own gitignore rules.
  */
-function collectGitFiles(repoDir: string, prefix: string, files: Set<string>, embeddedRoots?: Set<string>, includeIgnored: Ignore | null = null, gitlinks?: string[], selected: readonly string[] = ['.']): void {
+function collectGitFiles(repoDir: string, prefix: string, files: Set<string>, embeddedRoots?: Set<string>, includeIgnored: Ignore | null = null, gitlinks?: string[], selected: readonly string[] = ['.'], scan?: RegistrationScan): void {
   reportCurrentDirectory(repoDir);
-  if (!matchesScanDirectories(prefix, selected, true)) return;
+  if (!matchesSelection(prefix, selected, scan, true)) return;
+  if (scan && !registrationTargetAllowed(repoDir, scan, true)) return;
+  const excluded = scan ? loadExcludeMatcher(scan.workspaceRoot) : null;
   const gitOpts = { cwd: repoDir, encoding: 'utf-8' as const, timeout: 30000, maxBuffer: 50 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'], windowsHide: true };
 
   // Tracked files. --recurse-submodules pulls in files from active submodules,
@@ -1675,7 +1742,7 @@ function collectGitFiles(repoDir: string, prefix: string, files: Set<string>, em
   // `update-index --skip-worktree` hides local edits to a file that stays where
   // it is, so the disk decides.
   const gitlinkRels: string[] = [];
-  const tracked = lsFilesStaged(gitOpts);
+  const tracked = lsFilesStaged(gitOpts, scan !== undefined);
   for (const entry of tracked.split('\0')) {
     if (!entry) continue;
     const tab = entry.indexOf('\t');
@@ -1686,32 +1753,36 @@ function collectGitFiles(repoDir: string, prefix: string, files: Set<string>, em
       gitlinks?.push(normalizePath(prefix + rel));
       continue;
     }
+    if (!matchesSelection(prefix + rel, selected, scan)) continue;
     if (entry[0] === 'S' && !fs.existsSync(path.join(repoDir, rel))) continue;
-    if (matchesScanDirectories(prefix + rel, selected)) files.add(normalizePath(prefix + rel));
+    files.add(normalizePath(prefix + rel));
   }
 
   // Untracked files (submodules manage their own untracked state). Embedded git
   // repos surface here as a single "subdir/" entry that git refuses to descend
   // into — recurse into those as their own repos so their source gets indexed.
-  const untracked = execFileSync('git', ['ls-files', '-z', '-o', '--exclude-standard'], gitOpts);
+  const untracked = gitListing(['ls-files', '-z', '-o', '--exclude-standard'], gitOpts, scan !== undefined);
   for (const rel of untracked.split('\0')) {
     if (!rel) continue;
     if (rel.endsWith('/')) {
+      if (scan && !matchesSelection(prefix + rel, selected, scan, true)) continue;
       // git only emits a trailing-slash directory entry for an embedded repo.
       // Guard with a .git check anyway, and skip anything else exactly as git
       // itself skips it (we never descend into a non-repo opaque dir). Never
       // descend into default-ignored locations — an embedded repo inside
       // node_modules is an npm git-dependency, not project code.
       const childDir = path.join(repoDir, rel);
+      if (defaultsOnlyIgnore().ignores(rel) || excluded?.ignores(normalizePath(prefix + rel))) continue;
+      if (scan && !registrationTargetAllowed(childDir, scan, true)) continue;
       // A git worktree surfaces here as an opaque untracked dir too — skip it,
       // it's a duplicate working view of an already-indexed repo (#848).
-      if (classifyGitDir(childDir) === 'embedded' && !defaultsOnlyIgnore().ignores(rel)) {
+      if (classifyGitDir(childDir, scan !== undefined) === 'embedded') {
         embeddedRoots?.add(normalizePath(prefix + rel));
-        collectGitFiles(childDir, prefix + rel, files, embeddedRoots, includeIgnored, gitlinks, selected);
+        collectGitFiles(childDir, prefix + rel, files, embeddedRoots, includeIgnored, gitlinks, selected, scan);
       }
       continue;
     }
-    if (matchesScanDirectories(prefix + rel, selected)) files.add(normalizePath(prefix + rel));
+    if (matchesSelection(prefix + rel, selected, scan)) files.add(normalizePath(prefix + rel));
   }
 
   // Gitlink entries (mode 160000) that --recurse-submodules left unexpanded —
@@ -1724,19 +1795,21 @@ function collectGitFiles(repoDir: string, prefix: string, files: Set<string>, em
   // is left alone, as is a submodule worktree (a duplicate view, #945). (#1031, #1033)
   if (gitlinkRels.length > 0) {
     const defaults = defaultsOnlyIgnore();
-    const repoIgnore = buildDefaultIgnore(repoDir);
+    const repoIgnore = buildDefaultIgnore(repoDir, scan !== undefined);
     for (const rel of gitlinkRels) {
       const relDir = rel.endsWith('/') ? rel : rel + '/';
-      if (!matchesScanDirectories(prefix + relDir, selected, true)) continue;
+      if (!matchesSelection(prefix + relDir, selected, scan, true)) continue;
+      if (excluded?.ignores(normalizePath(prefix + relDir))) continue;
       // A gitlink under a gitignored path is respected (not indexed) unless the
       // project opted it in via `includeIgnored` — keep tracked gitlinks under
       // the same scope rule as the untracked-ignored kind below (#1065).
       if (gitlinkEmbeddedRepoSkipped(relDir, prefix, defaults, repoIgnore, includeIgnored)) continue;
       const childDir = path.join(repoDir, rel);
+      if (scan && !registrationTargetAllowed(childDir, scan, true)) continue;
       // 'embedded' = a real .git checkout on disk; 'worktree' and 'none' are skipped.
-      if (classifyGitDir(childDir) !== 'embedded') continue;
+      if (classifyGitDir(childDir, scan !== undefined) !== 'embedded') continue;
       embeddedRoots?.add(normalizePath(prefix + relDir));
-      collectGitFiles(childDir, prefix + relDir, files, embeddedRoots, includeIgnored, gitlinks, selected);
+      collectGitFiles(childDir, prefix + relDir, files, embeddedRoots, includeIgnored, gitlinks, selected, scan);
     }
   }
 
@@ -1745,9 +1818,9 @@ function collectGitFiles(repoDir: string, prefix: string, files: Set<string>, em
   // stay hidden — `.gitignore` is respected (#970, #976). They are recursed into
   // only when the project opted the directory in via `codegraph.json`
   // `includeIgnored` (#622, #699), which `findIgnoredEmbeddedRepos` enforces.
-  for (const rel of findIgnoredEmbeddedRepos(repoDir, includeIgnored, prefix, selected)) {
+  for (const rel of findIgnoredEmbeddedRepos(repoDir, includeIgnored, prefix, selected, scan)) {
     embeddedRoots?.add(normalizePath(prefix + rel));
-    collectGitFiles(path.join(repoDir, rel), prefix + rel, files, embeddedRoots, includeIgnored, gitlinks, selected);
+    collectGitFiles(path.join(repoDir, rel), prefix + rel, files, embeddedRoots, includeIgnored, gitlinks, selected, scan);
   }
 }
 
@@ -1808,13 +1881,17 @@ function getGitVisibleFiles(
   rootDir: string,
   onManifestEvidence?: (evidence: ManifestEvidence) => void,
   onDiscoveryFailure?: OnDiscoveryFailure,
+  scan?: RegistrationScan,
 ): Set<string> | null {
   reportCurrentDirectory(rootDir);
+  const selected = loadScanDirectories(rootDir);
+  if (selected.length === 0) return new Set();
+  let gitRoot: string | undefined;
   try {
     // Check if the project directory is gitignored by a parent repo.
     // When rootDir lives inside a parent git repo that ignores it,
     // `git ls-files` returns nothing — fall back to filesystem walk.
-    const gitRoot = execFileSync(
+    gitRoot = execFileSync(
       'git',
       ['rev-parse', '--show-toplevel'],
       { cwd: rootDir, encoding: 'utf-8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
@@ -1832,8 +1909,7 @@ function getGitVisibleFiles(
     const files = new Set<string>();
     const embeddedRoots = new Set<string>();
     const gitlinks: string[] = [];
-    const selected = loadScanDirectories(rootDir);
-    collectGitFiles(rootDir, '', files, embeddedRoots, loadIncludeIgnoredMatcher(rootDir), gitlinks, selected);
+    collectGitFiles(rootDir, '', files, embeddedRoots, loadIncludeIgnoredMatcher(rootDir), gitlinks, selected, scan);
     // Apply built-in default ignores uniformly — to tracked files too, since
     // committing a dependency/build dir doesn't make it project code. A
     // `.gitignore` negation (e.g. `!vendor/`) is the explicit opt-in. (issue #407)
@@ -1841,12 +1917,12 @@ function getGitVisibleFiles(
     // not the parent's: the parent's .gitignore hides the child repo from git,
     // not from the index. (#514)
     const ignoredEntries: string[] | undefined = onManifestEvidence ? [] : undefined;
-    const ig = buildScopeIgnore(rootDir, embeddedRoots, ignoredEntries);
+    const ig = buildScopeIgnore(rootDir, embeddedRoots, ignoredEntries, scan !== undefined);
     // What git's listings say about the package manifests the workspace walk
     // reads, taken from the lists this scan made anyway: every file git
     // lists, before any scope rule, and what it ignores. A full sync compares
     // it with what the last walk found (see trustedManifestList).
-    if (onManifestEvidence) {
+    if (onManifestEvidence && !scan) {
       // Directory allowlists filter `files` during collection. A narrow list
       // cannot certify all workspace manifests, so retain discovery fallback.
       onManifestEvidence(manifestEvidence(rootDir, files, ignoredEntries!,
@@ -1858,9 +1934,10 @@ function getGitVisibleFiles(
     // listed them above — discover them directly off disk and add them. (The
     // common SVN+Git dual-VCS case: source committed to SVN, gitignored out of
     // Git, but still wanted in the graph.)
-    for (const f of collectIncludedFilesForRoot(rootDir, onDiscoveryFailure)) visible.add(f);
+    for (const f of collectIncludedFilesForRoot(rootDir, onDiscoveryFailure, scan)) visible.add(f);
     return visible;
   } catch (error) {
+    if (scan && (gitRoot !== undefined || hasGitMarker(rootDir))) throw error;
     // Any failure here (git missing, a `git rev-parse`/`ls-files` timeout or
     // buffer overrun under load, an unreadable repo, unsupported flag combo on
     // older git, etc.) silently sent every caller to `scanDirectoryWalk` with
@@ -1875,6 +1952,13 @@ function getGitVisibleFiles(
       error: error instanceof Error ? error.message : String(error),
     });
     return null;
+  }
+}
+
+function hasGitMarker(rootDir: string): boolean {
+  for (let dir = rootDir; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, '.git'))) return true;
+    if (path.dirname(dir) === dir) return false;
   }
 }
 
@@ -2212,16 +2296,18 @@ export async function scanDirectoryAsync(
   /** Given what git's listings say about the package manifests (git repositories only; see ManifestEvidence). */
   onManifestEvidence?: (evidence: ManifestEvidence) => void,
   /** Observed filesystem discovery failures; silence does not certify complete enumeration. */
-  onDiscoveryFailure?: OnDiscoveryFailure
+  onDiscoveryFailure?: OnDiscoveryFailure,
+  scan?: RegistrationScan,
 ): Promise<string[]> {
   // Custom extension → language overrides from the project's codegraph.json.
   const overrides = loadExtensionOverrides(rootDir);
 
-  const gitFiles = getGitVisibleFiles(rootDir, onManifestEvidence, onDiscoveryFailure);
+  const gitFiles = getGitVisibleFiles(rootDir, onManifestEvidence, onDiscoveryFailure, scan);
   if (gitFiles) {
     const files: string[] = [];
     let count = 0;
     for (const filePath of gitFiles) {
+      if (scan && !registrationTargetAllowed(path.join(rootDir, filePath), scan, false)) continue;
       reportCurrentFile(filePath);
       if (isSourceFile(filePath, overrides, rootDir)) {
         files.push(filePath);
@@ -2238,7 +2324,7 @@ export async function scanDirectoryAsync(
     return files;
   }
 
-  return scanDirectoryWalk(rootDir, onProgress, stats, onDiscoveryFailure);
+  return scanDirectoryWalk(rootDir, onProgress, stats, onDiscoveryFailure, scan);
 }
 
 /**
@@ -2248,12 +2334,14 @@ function scanDirectoryWalk(
   rootDir: string,
   onProgress?: (current: number, file: string) => void,
   stats?: ScanSkipStats,
-  onDiscoveryFailure?: OnDiscoveryFailure
+  onDiscoveryFailure?: OnDiscoveryFailure,
+  scan?: RegistrationScan,
 ): string[] {
   const files: string[] = [];
   let count = 0;
   const visitedDirs = new Set<string>();
   const selected = loadScanDirectories(rootDir);
+  if (selected.length === 0) return files;
   const reportFailure = discoveryFailureReporter(rootDir, onDiscoveryFailure);
   // Custom extension → language overrides from the project's codegraph.json.
   const overrides = loadExtensionOverrides(rootDir);
@@ -2269,16 +2357,16 @@ function scanDirectoryWalk(
 
   const loadIgnore = (dir: string): ScopedIgnore | null => {
     const giPath = path.join(dir, '.gitignore');
-    if (!fs.existsSync(giPath)) return null;
+    if (!scan && !fs.existsSync(giPath)) return null;
     // readGitignorePatterns is defensive: a non-UTF-8 (DLP-encrypted) or
     // uncompilable .gitignore is skipped/filtered with a warning, never thrown
     // (issue #682) — so the per-file `.ignores()` calls below can't crash.
-    const patterns = readGitignorePatterns(giPath);
+    const patterns = readGitignorePatterns(giPath, scan !== undefined);
     return patterns ? { dir, ig: ignore().add(patterns) } : null;
   };
 
   const isIgnored = (fullPath: string, isDir: boolean, matchers: ScopedIgnore[]): boolean => {
-    if (!matchesScanDirectories(normalizePath(path.relative(rootDir, fullPath)), selected, isDir)) return true;
+    if (!matchesSelection(normalizePath(path.relative(rootDir, fullPath)), selected, scan, isDir)) return true;
     for (const { dir, ig } of matchers) {
       let rel = normalizePath(path.relative(dir, fullPath));
       if (!rel || escapesRoot(rel)) continue; // not under this matcher's dir
@@ -2292,6 +2380,7 @@ function scanDirectoryWalk(
     reportCurrentDirectory(dir);
     let realDir: string;
     try {
+      if (scan && !registrationTargetAllowed(dir, scan, true)) return;
       realDir = fs.realpathSync(dir);
     } catch (error) {
       logDebug('Skipping unresolvable directory', { dir });
@@ -2342,11 +2431,14 @@ function scanDirectoryWalk(
       if (entry.name === '.git' || isCodeGraphDataDir(entry.name)) continue;
 
       const fullPath = path.join(dir, entry.name);
-      reportCurrentFile(fullPath);
       const relativePath = normalizePath(path.relative(rootDir, fullPath));
+      if (scan && !matchesSelection(relativePath, selected, scan, entry.isDirectory() || entry.isSymbolicLink())) continue;
+      reportCurrentFile(fullPath);
 
       if (entry.isSymbolicLink()) {
+        if (scan && isIgnored(fullPath, true, active) && isIgnored(fullPath, false, active)) continue;
         try {
+          if (scan && !registrationTargetAllowed(fullPath, scan, true)) continue;
           const realTarget = fs.realpathSync(fullPath);
           const stat = fs.statSync(realTarget);
           if (stat.isDirectory()) {
@@ -2354,7 +2446,7 @@ function scanDirectoryWalk(
               walk(fullPath, active);
             }
           } else if (stat.isFile()) {
-            if (!isIgnored(fullPath, false, active)) {
+            if (!isIgnored(fullPath, false, active) && (!scan || registrationTargetAllowed(fullPath, scan, false))) {
               if (isSourceFile(relativePath, overrides, rootDir)) {
                 files.push(relativePath);
                 count++;
@@ -2391,7 +2483,7 @@ function scanDirectoryWalk(
 
   // Seed a base matcher with the built-in default ignores (merged with the root
   // .gitignore so a negation can override). Nested .gitignores still layer per-dir.
-  const baseMatchers: ScopedIgnore[] = [{ dir: rootDir, ig: buildDefaultIgnore(rootDir) }];
+  const baseMatchers: ScopedIgnore[] = [{ dir: rootDir, ig: buildDefaultIgnore(rootDir, scan !== undefined) }];
   // Project `codegraph.json` `exclude` patterns (#999), rooted at the project so
   // `isIgnored` matches them against root-relative paths — same coverage the
   // git path gets via ScopeIgnore, for non-git projects.
@@ -2402,7 +2494,7 @@ function scanDirectoryWalk(
   // Force-include first-party source whitelisted in `codegraph.json` `include`
   // — the walk above honours `.gitignore`, so anything gitignored was dropped;
   // add it back here (deduped). Mirrors the git path's union.
-  const included = collectIncludedFilesForRoot(rootDir, onDiscoveryFailure);
+  const included = collectIncludedFilesForRoot(rootDir, onDiscoveryFailure, scan);
   if (included.size > 0) {
     const seen = new Set(files);
     for (const f of included) {
@@ -2539,12 +2631,14 @@ export class ExtractionOrchestrator {
   }
 
   /** Scope is independent of Git: config.yaml lives in the ignored data dir. */
-  private scopeFingerprint(): string {
+  scopeFingerprint(directories: readonly string[] = loadScanDirectories(this.rootDir)): string {
+    const extensions = Object.entries(loadExtensionOverrides(this.rootDir)).sort();
     return crypto.createHash('sha256').update(JSON.stringify({
-      directories: loadScanDirectories(this.rootDir),
+      directories,
       exclude: loadExcludePatterns(this.rootDir),
       include: loadIncludePatterns(this.rootDir),
       includeIgnored: loadIncludeIgnoredPatterns(this.rootDir),
+      ...(extensions.length ? { extensions } : {}),
     })).digest('hex');
   }
 
@@ -2610,13 +2704,14 @@ export class ExtractionOrchestrator {
    * With `inputs`, every path a detector reads or probes is recorded there,
    * and answered from {@link detectionReads} when it was read before.
    */
-  private buildDetectionContext(files: string[], inputs?: NonNullable<ExtractionOrchestrator['detectionInputs']>): ResolutionContext {
+  private buildDetectionContext(files: string[], inputs?: NonNullable<ExtractionOrchestrator['detectionInputs']>, scan?: RegistrationScan): ResolutionContext {
     const rootDir = this.rootDir;
     const listed = inputs ? new Set(files) : null;
     const reads = inputs ? this.detectionReads : null;
     // What is at a path, once per path until a sync says it changed.
     const probe = (relativePath: string): { full: string; signature: string; content?: string | null } | null => {
       const rel = normalizePath(relativePath);
+      if (scan && !inRegistrationScan(path.posix.dirname(rel).replace(/^\.$/, ''), scan, true)) return null;
       let known = reads?.get(rel);
       if (!known) {
         const full = validatePathWithinRoot(rootDir, relativePath, { readOnly: true });
@@ -2662,6 +2757,8 @@ export class ExtractionOrchestrator {
       // packages/<sub>/package.json when the root manifest is just a
       // workspace declaration). Matches the resolver-context shape.
       listDirectories: (relativePath: string) => {
+        const rel = normalizePath(relativePath).replace(/^\.$/, '');
+        if (scan && !inRegistrationScan(rel, scan, true)) return [];
         const target =
           relativePath === '.' || relativePath === ''
             ? rootDir
@@ -2674,7 +2771,7 @@ export class ExtractionOrchestrator {
         try {
           return fs
             .readdirSync(target, { withFileTypes: true })
-            .filter((entry) => entry.isDirectory())
+            .filter((entry) => entry.isDirectory() && (!scan || inRegistrationScan(path.posix.join(rel, entry.name), scan, true)))
             .map((entry) => entry.name);
         } catch {
           return [];
@@ -2689,14 +2786,16 @@ export class ExtractionOrchestrator {
    * inside a single run don't re-scan; a sync drops the cache when what it
    * read has changed ({@link refreshFrameworkDetection}).
    */
-  private ensureDetectedFrameworks(files?: string[]): string[] {
+  private ensureDetectedFrameworks(files?: string[], registration?: { scan: RegistrationScan; knownFrameworks: readonly string[] }): string[] {
     if (this.detectedFrameworkNames !== null) return this.detectedFrameworkNames;
     const fileList = files ?? scanDirectory(this.rootDir);
     const inputs = { sourceFiles: new Set<string>(), diskPaths: new Map<string, string>() };
-    const context = this.buildDetectionContext(fileList, inputs);
+    const context = this.buildDetectionContext(fileList, inputs, registration?.scan);
     this.detectionInputs = inputs;
     this.detectionFileListChanged = false;
-    this.detectedFrameworkNames = detectFrameworks(context).map((r) => r.name);
+    this.detectedFrameworkNames = [...new Set([
+      ...(registration?.knownFrameworks ?? []), ...detectFrameworks(context).map((r) => r.name),
+    ])];
     const declared = declaredDependencies(context);
     // Keep only what this detection read, and its contents only for a graph
     // that will detect again (see keepDetectionContents).
@@ -2840,6 +2939,7 @@ export class ExtractionOrchestrator {
     walBackpressure?: () => Promise<void> | null,
     load?: {
       reusableInputs: string | null;
+      registration?: RegistrationScan;
       // A dedicated writer can commit in file order (#1015) on a fresh DB,
       // where the main thread performs no DB work during the parse loop.
       storeWriter?: { dbPath: string; fastInit: boolean };
@@ -2881,6 +2981,7 @@ export class ExtractionOrchestrator {
     const scopeFingerprint = this.scopeFingerprint();
     const skipStats: ScanSkipStats = { unsupportedByExtension: new Map() };
     this.manifestEvidence = null;
+    let discoveryFailed = false;
     const files = await scanDirectoryAsync(this.rootDir, (current, file) => {
       onProgress?.({
         phase: 'scanning',
@@ -2888,7 +2989,7 @@ export class ExtractionOrchestrator {
         total: 0,
         currentFile: file,
       });
-    }, skipStats, (evidence) => { this.manifestEvidence = evidence; });
+    }, skipStats, (evidence) => { this.manifestEvidence = evidence; }, () => { discoveryFailed = true; }, load?.registration);
     if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] scan: ${Date.now() - tScan}ms (${files.length} files)`);
     /** Only meaningful when nothing was indexable — see IndexResult (#1502). */
     const skipSummary = (): Pick<IndexResult, 'filesSkippedUnsupported' | 'topUnsupportedExtensions'> => {
@@ -2946,12 +3047,12 @@ export class ExtractionOrchestrator {
       scope: scopeFingerprint,
       overrides: Object.entries(overrides).sort(),
       frameworks: frameworkNames,
+      // A newly gated framework can change a child app even when that
+      // app's manifest stops lookup before the manifest that enabled it.
+      activeFrameworkGates: [...this.gatedFrameworks.keys()].sort(),
       frameworkGates: frameworkGates.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
     }));
-    const stampPrefix = `${extractionStamp}:`;
-    const cutoff = Number(load?.reusableInputs?.slice(stampPrefix.length));
-    const rewrite = !load?.reusableInputs?.startsWith(stampPrefix) ||
-      !Number.isSafeInteger(cutoff) || cutoff <= 0 || cutoff > Date.now();
+    const rewrite = load?.reusableInputs !== extractionStamp;
     if (rewrite) load?.beginBulkRewrite();
 
     // Matching hashes must not preserve wiped zero-node rows (#1541).
@@ -2961,8 +3062,9 @@ export class ExtractionOrchestrator {
     // were deselected or excluded. Preserve surviving callers as unresolved
     // references, matching incremental sync's removal behavior.
     const scanFiles = new Set(files);
-    const reusableFiles = rewrite ? null : new Map<string, FileRecord>();
-    for (const tracked of this.queries.getAllFiles()) {
+    const reusableFiles = rewrite ? null : new Map<string, FileRecordWithBulkInputs>();
+    const trackedFiles = reusableFiles ? this.queries.getAllFilesWithBulkInputs() : this.queries.getAllFiles();
+    for (const tracked of trackedFiles) {
       if (scanFiles.has(tracked.path) && fs.existsSync(path.join(this.rootDir, tracked.path))) {
         reusableFiles?.set(tracked.path, tracked);
       } else {
@@ -3100,11 +3202,12 @@ export class ExtractionOrchestrator {
     // the #850 watchdog heartbeat on slow hardware.
     const commitYield = createYielder();
 
-    const forceStore = (filePath: string, language: Language, result: ExtractionResult): boolean => {
+    const bulkStore = (filePath: string, language: Language, result: ExtractionResult) => {
       const previous = reusableFiles?.get(filePath);
-      return rewrite || (!!previous && (previous.language !== language ||
-        ((previous.indexedAt >= cutoff || !!previous.errors?.length) &&
+      const force = rewrite || (!!previous && (previous.language !== language ||
+        ((previous.bulkExtractionInputs !== extractionStamp || !!previous.errors?.length) &&
           !result.errors.some((e) => e.severity === 'error' || e.code === 'size_exceeded'))));
+      return { force, inputs: extractionStamp };
     };
     const storeResult = async (filePath: string, content: string, stats: fs.Stats, result: ExtractionResult, contentHash?: string): Promise<void> => {
       processed++;
@@ -3131,6 +3234,7 @@ export class ExtractionOrchestrator {
         // Store nothing: a row from an earlier run keeps its data, and with no
         // row (or an older hash) the next sync or index retries the file.
       } else if (storeWriter) {
+        const file = this.buildFileRecord(filePath, content, language, stats, nodeCount, result.errors, extractionStamp);
         if (result.kernelBuffers) {
           // Buffers go to the writer as-is; the worker decodes + finalizes.
           // The main thread's only per-file work stays O(1) + the content hash.
@@ -3139,18 +3243,18 @@ export class ExtractionOrchestrator {
             filePath,
             language,
             buffers: result.kernelBuffers,
-            file: this.buildFileRecord(filePath, content, language, stats, nodeCount, result.errors),
+            file,
             ...(result.unresolvedReferences.length > 0 ? { extraRefs: result.unresolvedReferences } : {}),
           });
         } else {
-          storeWriter.send(this.buildFreshStoreBundle(filePath, content, language, stats, result));
+          storeWriter.send(finalizeStoreBundle(result, filePath, language, file));
         }
         const waitStarted = timing && performance.now();
         await storeWriter.waitBelow(STORE_WRITER_WINDOW);
         if (timing && waitStarted !== undefined) timing.writerWaitMs += performance.now() - waitStarted;
       } else {
         const materialized = materializeKernelResult(result, filePath, language);
-        await this.storeExtractionResult(filePath, content, language, stats, materialized, commitYield, contentHash, forceStore(filePath, language, materialized));
+        await this.storeExtractionResult(filePath, content, language, stats, materialized, commitYield, contentHash, bulkStore(filePath, language, materialized));
       }
 
       if (result.errors.length > 0) {
@@ -3361,9 +3465,9 @@ export class ExtractionOrchestrator {
 
       const previous = reusableFiles?.get(filePath);
       const contentHash = previous && hashContent(content);
-      // A later sync or indexFiles can write under different app settings
-      // without advancing the bulk stamp. Only reuse rows older than it.
-      if (previous && previous.indexedAt < cutoff && previous.nodeCount > 0 && !previous.errors?.length &&
+      // A later sync or indexFiles may write under different app settings.
+      // Only reuse rows that the matching bulk extraction actually wrote.
+      if (previous?.bulkExtractionInputs === extractionStamp && previous.nodeCount > 0 && !previous.errors?.length &&
         previous.contentHash === contentHash && previous.language === detectLanguage(filePath, content, overrides, this.rootDir)) {
         if (nextSeq === nextToStore) {
           try { reportReused(filePath); }
@@ -3504,7 +3608,7 @@ export class ExtractionOrchestrator {
 
         if (result.nodes.length > 0 || result.errors.length === 0) {
           const stats = await fsp.stat(path.join(this.rootDir, filePath));
-          await this.storeExtractionResult(filePath, content, language, stats, result, commitYield, undefined, forceStore(filePath, language, result));
+          await this.storeExtractionResult(filePath, content, language, stats, result, commitYield, undefined, bulkStore(filePath, language, result));
 
           const idx = errors.indexOf(errEntry);
           if (idx >= 0) errors.splice(idx, 1);
@@ -3569,7 +3673,7 @@ export class ExtractionOrchestrator {
             errEntry.message = `Indexed from comment-stripped source after repeated parse failures (symbols may be incomplete until the file is re-indexed): ${errEntry.message}`;
             // This record does not certify extraction of the original bytes.
             result.errors.push(errEntry);
-            await this.storeExtractionResult(filePath, fullContent, language, stats, result, commitYield, undefined, forceStore(filePath, language, result));
+            await this.storeExtractionResult(filePath, fullContent, language, stats, result, commitYield, undefined, bulkStore(filePath, language, result));
             filesErrored--;
             filesIndexed++;
             totalNodes += result.nodes.length;
@@ -3584,8 +3688,9 @@ export class ExtractionOrchestrator {
     if (pool) await pool.destroy();
 
     if (!signal?.aborted) {
-      this.queries.setMetadata('indexed_scope_config', scopeFingerprint);
-      if (filesIndexed + filesSkipped >= total && errors.every((e) => e.severity !== 'error')) {
+      const verified = !discoveryFailed && filesIndexed + filesSkipped >= total && errors.every((e) => e.severity !== 'error');
+      this.queries.setMetadata('indexed_scope_config', verified && this.scopeFingerprint() === scopeFingerprint ? scopeFingerprint : '');
+      if (verified) {
         load?.onExtractionComplete(extractionStamp);
       }
     }
@@ -3662,7 +3767,7 @@ export class ExtractionOrchestrator {
 
   private async indexSourceFile(
     relativePath: string,
-    sync?: { readonly snapshot?: SyncSourceSnapshot; readonly parsed?: SyncPreparedParse }
+    sync?: { readonly snapshot?: SyncSourceSnapshot; readonly parsed?: SyncPreparedParse; readonly assertSameRoot: () => void }
   ): Promise<ExtractionResult> {
     // Indexing read: follow in-root symlinks (the `../` guard still applies), #935.
     const fullPath = validatePathWithinRoot(this.rootDir, relativePath, { allowSymlinkEscape: true });
@@ -3694,11 +3799,11 @@ export class ExtractionOrchestrator {
     }
 
     if (sync?.snapshot) {
-      // Validate the freshly resolved target: a symlink may have been
-      // retargeted since classification or while preloading grammars.
+      // The checkout was just checked by storeChanged. Validate the resolved
+      // file too: a symlink may have been retargeted within the same checkout.
       const current = observeSyncPath(fullPath);
       if (current.kind === 'file' && sameSourceStat(sync.snapshot.stats, current.stat)) {
-        return this.indexSourceContent(relativePath, sync.snapshot, sync.parsed);
+        return this.indexSourceContent(relativePath, sync.snapshot, sync);
       }
     }
 
@@ -3735,9 +3840,15 @@ export class ExtractionOrchestrator {
         ],
         durationMs: 0,
       };
+    } finally {
+      // The fallback read can yield across a checkout replacement. A root
+      // change must abort sync, not be downgraded to a retry for one file.
+      sync?.assertSameRoot();
     }
 
-    return this.indexFileWithContent(relativePath, content, stats);
+    return sync
+      ? this.indexSourceContent(relativePath, { content, stats }, {})
+      : this.indexFileWithContent(relativePath, content, stats);
   }
 
   /**
@@ -3755,7 +3866,7 @@ export class ExtractionOrchestrator {
   private async indexSourceContent(
     relativePath: string,
     { content, stats, contentHash }: SourceContent,
-    prepared?: SyncPreparedParse
+    sync?: { readonly parsed?: SyncPreparedParse }
   ): Promise<ExtractionResult> {
     // Prevent `../` traversal; follow in-root symlinks like the directory walk (#935).
     const fullPath = validatePathWithinRoot(this.rootDir, relativePath, { allowSymlinkEscape: true });
@@ -3808,10 +3919,24 @@ export class ExtractionOrchestrator {
     // route nodes / middleware / etc.
     const frameworkNames = this.frameworksForFile(relativePath, this.ensureDetectedFrameworks());
     reportCurrentFile(relativePath);
-    const result = prepared?.language === language && prepared.frameworkNames.length === frameworkNames.length &&
-      frameworkNames.every((name, i) => name === prepared.frameworkNames[i])
-      ? prepared.result
-      : extractFromSource(relativePath, content, language, frameworkNames);
+    const prepared = sync?.parsed;
+    let result: ExtractionResult;
+    if (prepared?.language === language && prepared.frameworkNames.length === frameworkNames.length &&
+        frameworkNames.every((name, i) => name === prepared.frameworkNames[i])) {
+      result = prepared.result;
+    } else {
+      // Sync preloads its grammar set. An explicit file parse has only its
+      // effective language (which may depend on the source or an override).
+      const routed = !sync && kernelRoutes(language);
+      if (!sync && !routed) await loadGrammarsForLanguages([language]);
+      result = extractFromSource(relativePath, content, language, frameworkNames);
+      // Don't preload WASM for a native success, but prepare it if native
+      // deferred and the fallback parser wasn't available yet.
+      if (routed && hasGrammarLoadFailure(result.errors) && !isGrammarLoaded(language)) {
+        await loadGrammarsForLanguages([language]);
+        if (isGrammarLoaded(language)) result = extractFromSource(relativePath, content, language, frameworkNames);
+      }
+    }
 
     // Store in database
     await this.storeExtractionResult(relativePath, content, language, stats, result, createYielder(), contentHash);
@@ -3843,13 +3968,15 @@ export class ExtractionOrchestrator {
   }
 
   /** Only a materialized page, never a SQLite cursor, can cross a sync yield. */
-  private *fileInventoryPages(): Iterable<readonly FileRecord[]> {
-    let after: string | null = null;
+  private *fileInventoryPages(scan?: RegistrationScan): Iterable<readonly FileRecord[]> {
+    const prefix = scan ? `${scan.directory}/` : '';
+    let after: string | null = prefix || null;
     for (;;) {
       const page = this.queries.getFilesPage(after, FILE_INVENTORY_PAGE_SIZE);
       const last = page.at(-1);
       if (!last) return;
-      yield page;
+      yield scan ? page.filter((file) => inRegistrationScan(file.path, scan)) : page;
+      if (prefix && !last.path.startsWith(prefix)) return;
       if (page.length < FILE_INVENTORY_PAGE_SIZE) return;
       after = last.path;
     }
@@ -3863,7 +3990,7 @@ export class ExtractionOrchestrator {
     result: ExtractionResult,
     onYield?: MaybeYield,
     precomputedHash?: string,
-    forceStore = false
+    bulk?: { force: boolean; inputs: string }
   ): Promise<void> {
     // The file was never parsed: its grammar failed to load (#2335). Storing
     // this would replace the file's symbols with an empty row under the new
@@ -3893,7 +4020,7 @@ export class ExtractionOrchestrator {
     // successful retry's symbols — a permanent empty file presented as
     // recovered (the #1541 wipe, reintroduced through the marker path).
     const existingFile = this.queries.getFileByPath(filePath);
-    if (!forceStore && existingFile && existingFile.contentHash === contentHash) {
+    if (!bulk?.force && existingFile && existingFile.contentHash === contentHash) {
       const existingIsMarker =
         existingFile.nodeCount === 0 && (existingFile.errors?.length ?? 0) > 0;
       const incomingHasContent = result.nodes.length > 0;
@@ -3983,6 +4110,7 @@ export class ExtractionOrchestrator {
             nodeCount: result.nodes.length,
             errors: result.errors.length > 0 ? result.errors : undefined,
             generated,
+            bulkExtractionInputs: bulk?.inputs,
           },
         });
         // On a fresh bulk index crossFileIncomingEdges is [].
@@ -4042,7 +4170,7 @@ export class ExtractionOrchestrator {
     }
 
     // Insert file record
-    const fileRecord: FileRecord = {
+    const fileRecord: FileRecordWithBulkInputs = {
       path: filePath,
       contentHash,
       language,
@@ -4052,15 +4180,11 @@ export class ExtractionOrchestrator {
       nodeCount: result.nodes.length,
       errors: result.errors.length > 0 ? result.errors : undefined,
       generated,
+      bulkExtractionInputs: bulk?.inputs,
     };
     this.queries.upsertFile(fileRecord);
   }
 
-  /**
-   * Build one file's store bundle for the FRESH-DB path: no existing-file
-   * check, no cross-file edge snapshot (both are re-index concerns — a fresh
-   * database has neither). Filters mirror storeExtractionResult exactly.
-   */
   /** The FileRecord for a fresh-index store (nodeCount is the PRE-filter count). */
   private buildFileRecord(
     filePath: string,
@@ -4068,8 +4192,9 @@ export class ExtractionOrchestrator {
     language: Language,
     stats: fs.Stats,
     nodeCount: number,
-    resultErrors: ExtractionResult['errors']
-  ): FileRecord {
+    resultErrors: ExtractionResult['errors'],
+    bulkExtractionInputs: string
+  ): FileRecordWithBulkInputs {
     return {
       path: filePath,
       contentHash: hashContent(content),
@@ -4079,26 +4204,12 @@ export class ExtractionOrchestrator {
       indexedAt: Date.now(),
       nodeCount,
       errors: resultErrors.length > 0 ? resultErrors : undefined,
+      bulkExtractionInputs,
       // Decided here, once, while the content is already in memory — never at
       // query time (#1500). The header scan short-circuits on a single
       // substring test for ~every hand-written file.
       generated: detectGeneratedFile(filePath, content),
     };
-  }
-
-  private buildFreshStoreBundle(
-    filePath: string,
-    content: string,
-    language: Language,
-    stats: fs.Stats,
-    result: ExtractionResult
-  ): StoreBundle {
-    return finalizeStoreBundle(
-      result,
-      filePath,
-      language,
-      this.buildFileRecord(filePath, content, language, stats, result.nodes.length, result.errors)
-    );
   }
 
   /**
@@ -4321,21 +4432,18 @@ export class ExtractionOrchestrator {
   /**
    * Sync the index with the current file state.
    *
-   * Change detection is filesystem-based, never git: a (size, mtime) stat
-   * pre-filter skips unchanged files, then a content-hash compare confirms real
-   * changes. This works in non-git projects and catches committed changes from
-   * `git pull`/`checkout`/`merge`/`rebase` that `git status` cannot see.
+   * Change detection is filesystem-based, never git. Default full sync uses
+   * (size, mtime) to select hash candidates; those fields alone do not prove
+   * content equality. Exact hints and strict full sync bypass that filter.
    */
   async sync(
     onProgress?: (progress: IndexProgress) => void,
     /**
      * Watcher fast path: the exact project-relative paths the OS reported as
-     * changed. When provided, reconciliation runs over ONLY these paths —
-     * per-path logic identical to the full walk (stat pre-filter, hash
-     * confirm, the #1240 removal/resurrection flow) — skipping the O(repo)
-     * scan and tracked-load. Callers must pass undefined whenever the change
-     * set is not exactly known (directory removals, event overflow): the full
-     * scan-diff remains the ground truth those cases need (#1285).
+     * changed. Reconcile only these paths unless existing rules require a
+     * full scan; their contents are still verified when the scope widens.
+     * Callers must pass undefined when the change set is not exactly known
+     * (directory removals, event overflow), so discovery runs in full (#1285).
      */
     scopedPaths?: string[],
     /**
@@ -4345,7 +4453,13 @@ export class ExtractionOrchestrator {
      */
     backpressure?: () => Promise<void> | null,
     /** Inspect changed inputs before deletion/re-extraction cascades their edges. */
-    onFileChange?: (filePath: string, content?: string) => void
+    onFileChange?: (filePath: string, content?: string) => void,
+    policy: {
+      readonly verifyContent?: boolean;
+      readonly verifyPaths?: readonly string[];
+      readonly scopeFingerprint?: string;
+      readonly registration?: RegistrationScan & { readonly knownFrameworks: readonly string[] };
+    } = {}
   ): Promise<SyncResult> {
     await initGrammars(); // Initialize WASM runtime (grammars loaded lazily below)
     const startTime = Date.now();
@@ -4355,14 +4469,14 @@ export class ExtractionOrchestrator {
         throw new Error('The source root changed during sync');
       }
     };
-    const scopeFingerprint = this.scopeFingerprint();
+    const scopeFingerprint = policy.scopeFingerprint ?? this.scopeFingerprint();
     const indexedScope = this.queries.getMetadata('indexed_scope_config');
-    if (indexedScope !== scopeFingerprint) {
-      // A directory/exclusion edit affects the whole stored inventory, even
-      // if the OS reported only one unrelated source-file event. An older
-      // index without a scope stamp also needs one full reconciliation.
-      scopedPaths = undefined;
-    }
+    const registration = policy.registration;
+    const hints = scopedPaths?.length ? scopedPaths : policy.verifyPaths;
+    const hintedPaths = hints?.length ? new Set(hints) : undefined;
+    // A directory/exclusion edit affects the whole inventory. An older index
+    // without a scope stamp also needs one full reconciliation.
+    const isScoped = !registration && hintedPaths !== undefined && !!scopedPaths?.length && indexedScope === scopeFingerprint;
     let filesChecked = 0;
     let filesAdded = 0;
     let filesModified = 0;
@@ -4395,14 +4509,9 @@ export class ExtractionOrchestrator {
     // === Filesystem reconcile (git-independent) ===
     // The source of truth for "what changed" is the filesystem vs the indexed
     // state — never git. We enumerate the current source files and reconcile
-    // each against the DB. A cheap (size, mtime) stat pre-filter skips unchanged
-    // files without reading or hashing them, so the expensive read+hash+parse
-    // only runs for files that actually changed. This catches edits/adds/deletes
-    // whether or not the project uses git, and crucially also catches committed
-    // changes from `git pull`/`checkout`/`merge`/`rebase` — which `git status`
-    // cannot see, because the working tree is clean afterward.
+    // each against the DB, using metadata to skip unhinted reads by default.
+    // Hashing can spare a parse even when the metadata differs.
     const tSyncScan = Date.now();
-    const isScoped = scopedPaths !== undefined && scopedPaths.length > 0;
     const failedDiscoveryPaths = new Set<string>();
     let currentFiles: string[];
     let inventory: Iterable<readonly FileRecord[]>;
@@ -4412,7 +4521,7 @@ export class ExtractionOrchestrator {
       // when every scoped path was a deletion, because CodeGraph.watch()
       // reads `filesChecked === 0 && durationMs === 0` as the
       // lock-unavailable signature (#449).
-      const unique = [...new Set(scopedPaths)];
+      const unique = [...hintedPaths];
       // Scope is independent of disk presence. A caller's stale view must not
       // re-index a path the user excluded (#1590); ScopeIgnore also applies
       // include precedence. Observe the resulting candidates below.
@@ -4437,14 +4546,16 @@ export class ExtractionOrchestrator {
       this.manifestEvidence = null;
       currentFiles = await scanDirectoryAsync(this.rootDir, (current, file) => {
         onProgress?.({ phase: 'scanning', current, total: 0, currentFile: file });
-      }, undefined, (evidence) => { this.manifestEvidence = evidence; }, ({ relativePath, error }) => {
+      }, undefined, registration ? undefined : (evidence) => { this.manifestEvidence = evidence; }, ({ relativePath, error }) => {
         logDebug('Incomplete filesystem discovery during sync', { relativePath, error: String(error) });
         failedDiscoveryPaths.add(relativePath);
-      });
+      }, registration);
       if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] sync-scan: ${Date.now() - tSyncScan}ms (${currentFiles.length} files)`);
       filesChecked = currentFiles.length;
 
-      inventory = this.fileInventoryPages();
+      inventory = this.fileInventoryPages(registration);
+      // Discovery failures can hide a new source too, not just a tracked one.
+      if (registration) failedFilePaths.push(...failedDiscoveryPaths);
     }
     // As the pages reconcile tracked files, this set shrinks to only adds.
     const untrackedDiscovered = new Set(currentFiles);
@@ -4529,7 +4640,8 @@ export class ExtractionOrchestrator {
         const { size, mtimeMs } = observation.stat;
         // An older engine may have stored a grammar failure without a parse
         // (#2335). Retry it even if both the stat and hash still match.
-        if (size !== tracked.size || Math.floor(mtimeMs) !== Math.floor(tracked.modifiedAt) || hasGrammarLoadFailure(tracked.errors)) {
+        if (registration?.retry || policy.verifyContent || hintedPaths?.has(filePath) || size !== tracked.size ||
+            Math.floor(mtimeMs) !== Math.floor(tracked.modifiedAt) || hasGrammarLoadFailure(tracked.errors)) {
           trackedNeedingContent.set(filePath, { file: tracked, stat: observation.stat });
         }
       }
@@ -4596,6 +4708,10 @@ export class ExtractionOrchestrator {
       const candidate = trackedNeedingContent.get(filePath);
       const tracked = candidate?.file;
       if (!tracked && !untrackedDiscovered.has(filePath)) continue;
+      if (registration && !registrationTargetAllowed(fullPath, registration, false)) {
+        if (tracked) failedFilePaths.push(filePath);
+        continue;
+      }
       let observedStat = candidate?.stat;
       if (!tracked && (isScoped || retainedSourceBytes + SYNC_SOURCE_ENTRY_BYTES <= SYNC_SOURCE_CACHE_BYTES)) {
         const observation = observeSyncPath(fullPath);
@@ -4607,7 +4723,7 @@ export class ExtractionOrchestrator {
         }
       }
 
-      // New, or size/mtime changed — read + hash to confirm a real content change.
+      // Read + hash selected candidates to confirm a real content change.
       // (An oversize file hashes as its size stamp, unread — #1910.)
       let read: BoundedSource;
       let content: string | null;
@@ -4631,7 +4747,7 @@ export class ExtractionOrchestrator {
       }
       const contentHash = hashContent(content);
 
-      if (!tracked || tracked.contentHash !== contentHash || hasGrammarLoadFailure(tracked.errors)) {
+      if (!tracked || registration?.retry || tracked.contentHash !== contentHash || hasGrammarLoadFailure(tracked.errors)) {
         onFileChange?.(filePath, content);
         filesToIndex.push(filePath);
         changedFilePaths.push(filePath);
@@ -4639,7 +4755,8 @@ export class ExtractionOrchestrator {
           addedFilePaths.push(filePath);
           filesAdded++;
         } else {
-          if (tracked.nodeCount === 0 && (tracked.errors?.length ?? 0) > 0) indexedFromSkip.push(filePath);
+          if (registration?.retry) addedFilePaths.push(filePath);
+          else if (tracked.nodeCount === 0 && (tracked.errors?.length ?? 0) > 0) indexedFromSkip.push(filePath);
           filesModified++;
         }
         // Charge two bytes per UTF-16 code unit plus record overhead. Compare
@@ -4670,8 +4787,15 @@ export class ExtractionOrchestrator {
     // The frameworks every file below is extracted with, current (#2516).
     if (addedFilePaths.length > 0 || removedFilePaths.length > 0) this.detectionFileListChanged = true;
     const tDetect = Date.now();
-    const detectedFrameworks = filesToIndex.length === 0 ? undefined : this.refreshFrameworkDetection(
-      isScoped ? null : currentFiles, filesToIndex, addedFilePaths, removedFilePaths);
+    let detectedFrameworks: string[] | undefined;
+    if (filesToIndex.length > 0) {
+      if (registration) {
+        this.detectedFrameworkNames = null;
+        detectedFrameworks = this.ensureDetectedFrameworks(currentFiles, { scan: registration, knownFrameworks: registration.knownFrameworks });
+      } else {
+        detectedFrameworks = this.refreshFrameworkDetection(isScoped ? null : currentFiles, filesToIndex, addedFilePaths, removedFilePaths);
+      }
+    }
     if (process.env.CODEGRAPH_SYNTH_TIMINGS && filesToIndex.length > 0) {
       console.error(`[phase-timing] sync-framework-detect: ${Date.now() - tDetect}ms (${detectedFrameworks ? 'detected again' : 'unchanged'})`);
     }
@@ -4692,10 +4816,17 @@ export class ExtractionOrchestrator {
         total,
         currentFile: filePath,
       });
+      // Grammar/worker waits and the progress callback may have outlived the
+      // original checkout. Recheck before resolving paths or mutating the index.
+      assertSameRoot();
+      if (registration && !registrationTargetAllowed(path.join(this.rootDir, filePath), registration, false)) {
+        failedFilePaths.push(filePath);
+        return;
+      }
 
       const snapshot = sourceSnapshots.get(filePath);
       if (snapshot) sourceSnapshots.delete(filePath);
-      const result = await this.indexSourceFile(filePath, { snapshot, parsed });
+      const result = await this.indexSourceFile(filePath, { snapshot, parsed, assertSameRoot });
       if (parsed?.result === result) workerResultsUsed++;
       if (result.errors.some(e => e.severity === 'error')) failedFilePaths.push(filePath);
       if (!hasGrammarLoadFailure(result.errors)) nodesUpdated += result.nodes.length; // else nothing was stored (#2335)
@@ -4793,8 +4924,9 @@ export class ExtractionOrchestrator {
       }
     }
 
-    if (!isScoped) {
-      this.queries.setMetadata('indexed_scope_config', scopeFingerprint);
+    if (!isScoped && !registration) {
+      const verified = failedFilePaths.length === 0 && failedDiscoveryPaths.size === 0 && this.scopeFingerprint() === scopeFingerprint;
+      this.queries.setMetadata('indexed_scope_config', verified ? scopeFingerprint : '');
     }
 
     return {
@@ -4812,6 +4944,12 @@ export class ExtractionOrchestrator {
       ...(removedFilePaths.length > 0 ? { removedFilePaths } : {}),
       ...(detectedFrameworks ? { detectedFrameworks } : {}),
     };
+  }
+
+  /** A registration's narrow scan cannot certify HEAD, sparse checkout, or dirty paths. */
+  invalidateGitIndexState(): void {
+    this.queries.setMetadata(INDEXED_AT_COMMIT_KEY, '');
+    this.queries.setMetadata('indexed_dirty_paths', '');
   }
 
   /** What the last full scan's git listings said about the package manifests, once (see manifestEvidence). */
