@@ -28,7 +28,7 @@ describe('CLI workspace registration', () => {
       },
     });
     if (result.error) throw result.error;
-    return { status: result.status, output: result.stdout + result.stderr };
+    return { status: result.status, output: result.stdout + result.stderr, stdout: result.stdout };
   }
 
   function succeeds(cwd: string, ...args: string[]): void {
@@ -68,12 +68,19 @@ describe('CLI workspace registration', () => {
     expect(loadWorkspaceConfig(root)?.directories).toEqual([]);
     expect(inspect(graph => graph.getFiles())).toEqual([]);
 
-    succeeds(join(root, first), 'index', '--quiet');
+    const enrolled = run(join(root, first), 'index');
+    expect(enrolled.status, enrolled.output).toBe(0);
+    expect(enrolled.stdout).toMatch(/Scanning files\.\.\.[\s\S]*Parsing code\.\.\.[\s\S]*Registered/);
     const earlier = inspect(graph => graph.getFile(`${first}/main.ts`));
     expect(earlier).not.toBeNull();
     write(`${first}/main.ts`, 'export function notRescannedYet() {}');
-    succeeds(join(root, second), 'index', '--quiet');
-    succeeds(join(root, second), 'index', '--quiet');
+    const quiet = run(join(root, second), 'index', '--quiet', '-v');
+    expect(quiet.status, quiet.output).toBe(0);
+    expect(quiet.stdout).toBe('');
+    const repeated = run(join(root, second), 'index');
+    expect(repeated.status, repeated.output).toBe(0);
+    expect(repeated.stdout).toContain('Already registered');
+    expect(repeated.stdout).not.toContain('Scanning files');
 
     expect(loadWorkspaceConfig(root)?.directories).toEqual([first, second]);
     expect(inspect(graph => graph.getFile(`${first}/main.ts`))).toEqual(earlier);
