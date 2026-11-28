@@ -34,7 +34,7 @@ function loadBuilt<T>(file: string, overrides: Record<string, unknown>, globals:
   return module.exports as T;
 }
 
-function workerHarness(colors = false) {
+function workerHarness(colors = false, progress = new ShimmerState()) {
   let now = 0;
   let interval: (() => void) | undefined;
   let intervalMs = 0;
@@ -42,7 +42,6 @@ function workerHarness(colors = false) {
   const writes: string[] = [];
   const port = Object.assign(new EventEmitter(), { postMessage: vi.fn() });
   const activity = createProgressActivity(root);
-  const progress = new ShimmerState();
   loadBuilt('shimmer-worker.js', {
     worker_threads: {
       parentPort: port,
@@ -240,5 +239,37 @@ describe('progress output follows the animation clock', () => {
     expect(h.workers).toEqual([]);
     expect(h.writes).toEqual(['Scanning files...\n', 'Parsing code...\n']);
     expect(h.writes.join('')).not.toMatch(/[\r\x1b]/);
+  });
+
+  describe.each([
+    ['rebuilding-indexes', 'Rebuilding database indexes'],
+    ['resolving-deferred', 'Resolving deferred links'],
+    ['finalizing', 'Finalizing database'],
+  ])('indeterminate phase %s', (phase, label) => {
+    it('prints the plain label without a percentage', async () => {
+      const h = mainHarness(false);
+      h.ui.onProgress({ phase, current: 0, total: 0 });
+      await h.ui.stop();
+      expect(h.writes).toEqual([`${label}...\n`]);
+    });
+
+    it('shows the TTY label without a percentage in the live frame or summary', async () => {
+      const h = mainHarness();
+      const [worker] = h.workers;
+      if (!worker) throw new Error('Expected a TTY worker');
+      const animation = workerHarness(false, new ShimmerState(worker.workerData.progress));
+
+      h.ui.onProgress({ phase, current: 0, total: 0 });
+      animation.tick(150);
+      const frame = animation.writes.join('');
+      animation.port.emit('message', { type: 'stop' });
+      await h.ui.stop();
+
+      expect(frame).toContain(`${label}...`);
+      expect(frame).not.toContain('%');
+      const summary = h.writes.join('');
+      expect(summary).toContain(label);
+      expect(summary).not.toContain('%');
+    });
   });
 });

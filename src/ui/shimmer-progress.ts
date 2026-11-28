@@ -12,6 +12,9 @@ const PHASE_NAMES: Record<string, string> = {
   parsing: 'Parsing code',
   storing: 'Storing data',
   resolving: 'Resolving refs',
+  'rebuilding-indexes': 'Rebuilding database indexes',
+  'resolving-deferred': 'Resolving deferred links',
+  finalizing: 'Finalizing database',
   linking: 'Linking dynamic dispatch',
 };
 
