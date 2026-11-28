@@ -475,13 +475,13 @@ npm install -g @colbymchenry/codegraph
 {
   "permissions": {
     "allow": [
-      "mcp__codegraph__*"
+      "mcp__codegraph__codegraph_explore"
     ]
   }
 }
 ```
 
-<sub>One wildcard auto-approves every CodeGraph tool — `codegraph_explore` is the only one listed by default, but if you re-enable others via `CODEGRAPH_MCP_TOOLS` they're already permitted, no prompt.</sub>
+<sub>Auto-approve read tools individually. A wildcard would also auto-approve the optional workspace registration tool, which writes configuration and the index.</sub>
 
 </details>
 
@@ -541,10 +541,12 @@ codegraph                         # Run interactive installer
 codegraph install                 # Run installer (explicit)
 codegraph uninstall               # Remove CodeGraph from your agents AND the CLI (--keep-cli for configs only)
 codegraph init [path]             # Initialize a project + build its graph (one step; --local-only keeps .codegraph/ out of git)
+codegraph config list             # View workspace settings (use --help for edit commands)
 codegraph uninit [path]           # Remove CodeGraph from a project (--force to skip prompt)
-codegraph index [path]            # Rebuild the full index from scratch (--quiet for less output; --force to allow a home folder or drive root)
+codegraph index [path]            # Rebuild at the workspace root, or enroll the current subdirectory when called without a path
 codegraph index --resume [path]   # Recover a compatible interrupted index without discarding committed work
 codegraph sync [path]             # Incremental update
+codegraph sync --verify-content [path]  # Check contents even when file metadata matches
 codegraph status [path]           # Show statistics (--json, --strict)
 codegraph unlock [path]           # Remove a stale lock file that's blocking indexing
 codegraph query <search>          # Search symbols (--kind, --limit, --json)
@@ -564,6 +566,16 @@ codegraph upgrade [version]       # Update to the latest release (--check, --for
 codegraph version                 # Print the installed version (also -v, --version)
 codegraph help [command]          # Show help, optionally for one command
 ```
+
+Use `codegraph sync` for ordinary edits. A regular full scan can skip reading
+files with unchanged metadata. Use `codegraph sync --verify-content` (or
+`cg.sync({ verifyContent: true })` in the SDK) after a timestamp-preserving copy
+or restore, or when you cannot trust filesystem notifications. Verification
+reads more files and still honors scan scope and source size limits.
+
+Use `codegraph index --resume` for a compatible interrupted build, or
+`codegraph index` to rebuild from scratch. SDK callers that already have an open
+graph can use `cg.indexAll()` to reindex in place and reuse compatible results.
 
 ### Run the compiled CLI with Bun
 
@@ -662,7 +674,7 @@ fi
 
 ## MCP Tools
 
-When running as an MCP server, CodeGraph exposes a **single tool** — `codegraph_explore`. Measured agent behavior showed that one strong tool steers agents better than a menu of narrower ones — fewer mis-picks, and it saves context every session:
+By default, the MCP server lists a **single tool**, `codegraph_explore`. Measured agent behavior showed that one strong tool steers agents better than a menu of narrower ones: fewer mis-picks, and less context every session.
 
 | Tool | Purpose |
 |------|---------|
@@ -774,7 +786,54 @@ extension mappings merge by extension key, with YAML taking precedence. Omitted
 settings retain the legacy values. Invalid YAML or an invalid scan directory
 stops indexing with a clear error instead of silently expanding the scope.
 `codegraph init /explicit/path` and `codegraph index /explicit/path` continue to
-target that exact path; bare commands discover the nearest workspace.
+target that exact path.
+
+### Initialize or add scan roots
+
+```bash
+codegraph init --scan-directory packages/web --scan-directory packages/api
+codegraph init --empty-allowed-paths   # Or start with a valid, empty index
+```
+
+From a descendant of an existing workspace, run bare `codegraph init` or
+`codegraph index` to add the current directory to the parent workspace and
+index its newly covered files. It doesn't create a second index, broaden past
+the current directory, or override your ignore rules. A path already covered
+by an allowed directory (including `.`) doesn't need to be added. Run `index`
+at the workspace root or pass that root explicitly for a full rebuild. To
+create a separate workspace in the current subdirectory, use `codegraph init .`.
+
+### Edit the workspace from the CLI
+
+```bash
+codegraph config list --json
+codegraph config directories list
+codegraph config set directories '["packages/web"]'
+codegraph config directories add packages/api
+codegraph config directories remove packages/web
+codegraph config directories clear
+codegraph config add exclude '**/generated/**'
+codegraph config set background.intervalSeconds 120
+codegraph config unset background.intervalSeconds
+```
+
+`directories clear` is equivalent to setting `directories` to `[]` (scan
+nothing). Use `unset directories` to restore the default (`.`). `add` and
+`remove` operate on list entries; use `set` and `unset`
+for scalar or mapping settings. These commands edit configuration without
+running a sync. Run `codegraph sync` to apply ordinary scope edits immediately.
+
+### Register through MCP
+
+Opening an MCP session from a subdirectory selects the same nearest workspace
+without enrolling the directory. To enable explicit enrollment, include
+`register` in the server's `CODEGRAPH_MCP_TOOLS` (for example,
+`explore,register`). Call `codegraph_register` to enroll the current directory
+or an explicit directory within the selected workspace, just like nested CLI
+`init`. Keep client approval enabled for this write operation. If your client
+already auto-approves CodeGraph tools with a wildcard, replace it with explicit
+read-tool entries before enabling registration. A daemon started without
+`register` must be restarted with the opt-in before it can accept the call.
 
 Language support is automatic from file extensions. See also
 [custom file extensions](#custom-file-extensions).

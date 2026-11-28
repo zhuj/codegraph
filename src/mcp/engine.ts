@@ -13,7 +13,8 @@
 import * as os from 'os';
 import type CodeGraph from '../index';
 import { resolveServerRoot } from '../directory';
-import { ToolHandler } from './tools';
+import { registrationEnabled, ToolHandler, type ToolResult } from './tools';
+import { registrationError, registrationTarget, REGISTRATION_DISABLED, type RegistrationScope } from './registration-scope';
 import { WslSharedIndexError } from '../db/wsl-shared-index';
 import { DatabaseOpenError, isDatabaseOpenFailure } from '../db/open-error';
 import type { NodeSqliteUnavailableError } from '../db/node-sqlite';
@@ -96,6 +97,7 @@ export class MCPEngine {
   private opts: Required<Omit<MCPEngineOptions, 'writerLockRoot' | 'queryPoolDefaultMax'>> & Pick<MCPEngineOptions, 'queryPoolDefaultMax'>;
   private closed = false;
   private stopPromise: Promise<void> | null = null;
+  private registrationInFlight: Promise<ToolResult> | null = null;
   // Off-loop read-tool pool. Workers each hold their own WAL read connections;
   // sessions without a default index open projects lazily via projectPath.
   private queryPool: QueryPool | null = null;
@@ -178,6 +180,34 @@ export class MCPEngine {
   /** Whether this engine only reads: no watcher, no sync, no writer slot. */
   isReadOnly(): boolean {
     return this.opts.readOnly;
+  }
+
+  /** Registration never uses the query pool or the cross-project read handler. */
+  async executeRegistration(args: Record<string, unknown>, scope: RegistrationScope | null): Promise<ToolResult> {
+    if (!registrationEnabled()) return registrationError(REGISTRATION_DISABLED);
+    if (this.isReadOnly()) return registrationError('Registration is unavailable in a read-only MCP engine.');
+    if (this.closed) return registrationError('Registration is unavailable while the MCP engine is closing.');
+    if (!scope) return registrationError('Registration requires a trusted MCP session workspace.');
+    if (this.registrationInFlight) return registrationError('Another workspace registration is in progress.');
+
+    this.registrationInFlight = this.register(args.projectPath, scope);
+    try {
+      return await this.registrationInFlight;
+    } finally {
+      this.registrationInFlight = null;
+    }
+  }
+
+  private async register(projectPath: unknown, scope: RegistrationScope): Promise<ToolResult> {
+    try {
+      const { registerWorkspace } = await import('../workspace-registration');
+      const target = registrationTarget(scope, projectPath);
+      assertNoRebuild(scope.workspaceRoot);
+      const result = await registerWorkspace(target, { allowInitialize: true });
+      return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+    } catch (error) {
+      return registrationError(`Registration failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** Project root that the engine resolved on first init (null if none). */
@@ -277,7 +307,7 @@ export class MCPEngine {
   stop(): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
     this.closed = true;
-    if (!this.cg && !this.initPromise && this.explicitProjects.size === 0 && this.writerLockRoot) {
+    if (!this.cg && !this.initPromise && !this.registrationInFlight && this.explicitProjects.size === 0 && this.writerLockRoot) {
       releaseWriterLock(this.writerLockRoot);
       this.writerLockRoot = null;
     }
@@ -293,7 +323,7 @@ export class MCPEngine {
     this.queryPool = null;
     const measurementsDown = endFreshnessMeasurements();
     const drained = this.toolHandler.closeAll();
-    this.stopPromise = Promise.all([drained, poolDown, measurementsDown]).then(async () => {
+    this.stopPromise = Promise.all([drained, poolDown, measurementsDown, this.registrationInFlight]).then(async () => {
       if (this.initPromise) await this.initPromise;
       if (this.defaultLease) {
         await this.defaultLease.release();

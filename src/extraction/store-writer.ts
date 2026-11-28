@@ -8,7 +8,8 @@
  */
 
 import { Worker } from 'worker_threads';
-import { ExtractionResult, Language, Node, Edge, UnresolvedReference, FileRecord } from '../types';
+import { ExtractionResult, Language, Node, Edge, UnresolvedReference } from '../types';
+import type { FileRecordWithBulkInputs } from '../db/queries';
 import { terminateOnceStarted, workerStarted } from '../worker-teardown';
 
 /** One file's complete store payload (pre-filtered — see storeFileBundle). */
@@ -16,7 +17,7 @@ export interface StoreBundle {
   nodes: Node[];
   edges: Edge[];
   refs: UnresolvedReference[];
-  file: FileRecord;
+  file: FileRecordWithBulkInputs;
 }
 
 /**
@@ -30,7 +31,7 @@ export interface KernelStoreBundle {
   filePath: string;
   language: Language;
   buffers: NonNullable<ExtractionResult['kernelBuffers']>;
-  file: FileRecord;
+  file: FileRecordWithBulkInputs;
   /** References read beside the kernel's tables (a CommonJS `require`). */
   extraRefs?: ExtractionResult['unresolvedReferences'];
 }
@@ -48,7 +49,7 @@ export function finalizeStoreBundle(
   result: Pick<ExtractionResult, 'nodes' | 'edges' | 'unresolvedReferences'>,
   filePath: string,
   language: Language,
-  file: FileRecord
+  file: FileRecordWithBulkInputs
 ): StoreBundle {
   const validNodes = result.nodes.filter((n) => n.id && n.kind && n.name && n.filePath && n.language);
   const insertedIds = new Set(validNodes.map((n) => n.id));

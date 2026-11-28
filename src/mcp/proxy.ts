@@ -29,9 +29,10 @@ import { armStartupHandshakeTimeout } from './startup-handshake';
 import { treatStdinFailureAsShutdown } from './stdin-teardown';
 import { treatStdoutFailureAsShutdown } from './stdout-teardown';
 import { CodeGraphPackageVersion, isOlderRelease } from './version';
-import { SERVER_INFO, PROTOCOL_VERSION, initializeInstructions, toolCallArguments, TOOL_ARGUMENTS_NOT_OBJECT } from './session';
-import { SERVER_INSTRUCTIONS } from './server-instructions';
-import { getStaticTools } from './tools';
+import { SERVER_INFO, PROTOCOL_VERSION, initializeInstructions, initializeWorkspaceHint, toolCallArguments, TOOL_ARGUMENTS_NOT_OBJECT } from './session';
+import { REGISTRATION_INSTRUCTIONS, SERVER_INSTRUCTIONS } from './server-instructions';
+import { getStaticTools, registrationEnabled } from './tools';
+import { REGISTER_TOOL, REGISTRATION_DISABLED, REGISTRATION_START, registrationError, selectRegistrationScope, type RegistrationScope } from './registration-scope';
 import { ErrorCodes } from './transport';
 import { ExploreSessionState } from './explore-session-state';
 import {
@@ -242,6 +243,8 @@ export interface LocalHandshakeDeps {
   makeEngine(): MCPEngine;
   /** Project root for the fallback engine's lazy init. */
   root: string;
+  /** Original path selected by the launcher, before it resolved to the shared root. */
+  startPath?: string;
 }
 
 /**
@@ -272,6 +275,8 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
   let daemonSocket: net.Socket | null = null;
   let clientInitId: unknown = undefined;   // suppress the daemon's reply to the forwarded initialize
   let clientInitLine: string | undefined;  // replayed to a daemon that comes up mid-session (#2277)
+  let registrationScope: RegistrationScope | null = null;
+  let registrationSelected = false;
   // Telemetry attribution for the in-process fallback only — calls routed to
   // the daemon are counted by the daemon's own session (which receives the
   // forwarded initialize, clientInfo included), never double-counted here.
@@ -293,7 +298,9 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
   // If the daemon dies mid-session (#662 — e.g. an MCP host SIGTERM's it when a
   // new session starts), these would otherwise hang forever; we re-serve them
   // in-process so the host always gets a reply.
-  const inflight = new Map<unknown, string>();
+  const inflight = new Map<unknown, { line: string; registration: boolean }>();
+  const isRegistration = (msg: JsonRpc): boolean => msg.method === 'tools/call' &&
+    (msg.params as { name?: unknown } | undefined)?.name === REGISTER_TOOL;
   // Explore call history for the ONE host connection this proxy serves (CG-17).
   // Only the daemon-unavailable fallback below uses it; when the daemon is up,
   // the tracking happens on the daemon's own MCPSession.
@@ -326,7 +333,7 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
     try {
       const m = JSON.parse(line) as JsonRpc;
       if (m && m.id !== undefined && typeof m.method === 'string' && m.method !== 'initialize') {
-        inflight.set(m.id, line);
+        inflight.set(m.id, { line, registration: isRegistration(m) });
       }
     } catch { /* unparseable — nothing we could re-serve anyway */ }
   };
@@ -398,7 +405,9 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
       }
       try {
         const local = await ensureEngine();
-        const result = await local.getToolHandler().execute(params.name, args, exploreSession, indexVersionWarnings);
+        const result = params.name === REGISTER_TOOL
+          ? await local.executeRegistration(args, registrationScope)
+          : await local.getToolHandler().execute(params.name, args, exploreSession, indexVersionWarnings);
         writeClient({ jsonrpc: '2.0', id, result });
         getTelemetry().recordUsage('mcp_tool', params.name, !result.isError, telemetryClient);
       } catch (err) {
@@ -442,18 +451,30 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
       let msg: JsonRpc; try { msg = JSON.parse(line) as JsonRpc; } catch { routeToDaemon(line); continue; }
       if (msg.method === 'initialize') {
         clientInitId = msg.id;
-        clientInitLine = line;
-        const initParams = (msg.params ?? {}) as { clientInfo?: { name?: unknown; version?: unknown } };
-        if (initParams.clientInfo) {
+        const initParams = msg.params as Parameters<typeof initializeWorkspaceHint>[0];
+        const clientInfo = (msg.params as { clientInfo?: { name?: unknown; version?: unknown } } | undefined)?.clientInfo;
+        if (!registrationSelected && registrationEnabled()) {
+          registrationSelected = true;
+          registrationScope = selectRegistrationScope(deps.startPath ?? deps.root, initializeWorkspaceHint(initParams), deps.root);
+        }
+        // Discard a host-supplied private field. Only the launcher can carry
+        // this selection across the daemon's fixed workspace boundary.
+        clientInitLine = JSON.stringify({
+          ...msg,
+          params: { ...msg.params as object, [REGISTRATION_START]: registrationScope?.startPath },
+        });
+        if (clientInfo) {
           telemetryClient = {
-            name: typeof initParams.clientInfo.name === 'string' ? initParams.clientInfo.name : undefined,
-            version: typeof initParams.clientInfo.version === 'string' ? initParams.clientInfo.version : undefined,
+            name: typeof clientInfo.name === 'string' ? clientInfo.name : undefined,
+            version: typeof clientInfo.version === 'string' ? clientInfo.version : undefined,
           };
         }
-        writeClient({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: initializeInstructions(SERVER_INSTRUCTIONS) } });
-        routeToDaemon(line); // prime the daemon so it resolves the project (its reply is suppressed below)
+        const instructions = SERVER_INSTRUCTIONS + (registrationEnabled() ? REGISTRATION_INSTRUCTIONS : '');
+        writeClient({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: initializeInstructions(instructions) } });
+        routeToDaemon(clientInitLine); // prime the daemon; suppress its initialize reply below
       } else if (msg.method === 'tools/list') {
-        writeClient({ jsonrpc: '2.0', id: msg.id, result: { tools: getStaticTools() } });
+        const visible = getStaticTools(!!registrationScope).filter(t => t.name !== REGISTER_TOOL || !engine?.isReadOnly());
+        writeClient({ jsonrpc: '2.0', id: msg.id, result: { tools: visible } });
       } else if (msg.method === 'resources/list') {
         // No resources exposed — answer the probe locally so it never reaches
         // the daemon as an unhandled method and logs `-32601`. (#621)
@@ -468,6 +489,10 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
         // them on to `initialize`. Answer locally — forwarded, it waited on the
         // daemon connection and was lost if the client closed stdin first. (#2084)
         writeClient({ jsonrpc: '2.0', id: msg.id, error: { code: ErrorCodes.MethodNotFound, message: 'Method not found: server/discover' } });
+      } else if (isRegistration(msg) && !registrationEnabled() && msg.id !== undefined) {
+        // An opted-in shared daemon must not enable registration for a proxy
+        // whose own operator did not opt in.
+        writeClient({ jsonrpc: '2.0', id: msg.id, result: registrationError(REGISTRATION_DISABLED) });
       } else {
         routeToDaemon(line);
       }
@@ -562,7 +587,7 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
         try { resp = JSON.parse(line) as JsonRpc; } catch { /* not JSON — relay verbatim */ }
         if (process.env.CODEGRAPH_MCP_DEBUG) process.stderr.write(`[mcp-debug] daemon->proxy ${line.slice(0, 80)}\n`);
         if (resp && resp.id !== undefined && ('result' in resp || 'error' in resp)) {
-          recordDaemonWarning(inflight.get(resp.id), resp);
+          recordDaemonWarning(inflight.get(resp.id)?.line, resp);
           inflight.delete(resp.id); // answered — no longer in flight
           // Suppress the daemon's reply to the initialize we forwarded to prime it
           // (the client already got the local handshake response).
@@ -584,9 +609,17 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
       process.stderr.write(
         `[CodeGraph MCP] Shared daemon connection lost; serving this session in-process (degraded), re-serving ${inflight.size} in-flight request(s).\n`
       );
-      const orphaned = [...inflight.values()];
+      const orphaned = [...inflight];
       inflight.clear();
-      for (const line of orphaned) void handleLocally(line);
+      for (const [id, call] of orphaned) {
+        if (call.registration) {
+          // A disconnected daemon may already have written the index/config.
+          // Never turn a lost reply into another write on the fallback engine.
+          writeClient({ jsonrpc: '2.0', id, result: registrationError('Daemon connection lost during registration; the outcome is unknown.') });
+        } else {
+          void handleLocally(call.line);
+        }
+      }
       // A link that stayed up past the longest wait starts the backoff over; one
       // that keeps dropping right after it attaches keeps backing off.
       if (Date.now() - attachedAt >= retryMaxMs) retryDelayMs = retryBaseMs;

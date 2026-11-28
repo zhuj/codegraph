@@ -1076,6 +1076,7 @@ export class ReferenceResolver {
       getAllFiles: () => {
         return this.queries.getAllFilePaths();
       },
+      getPythonFiles: () => this.queries.getPythonFilePaths(),
 
       listDirectories: (relativePath: string) => {
         reportCurrentDirectory(relativePath);
@@ -3199,7 +3200,11 @@ export class ReferenceResolver {
         onSynthesisProgress,
         pool,
         parallel?.backpressure,
-        buildDeferredIndexes
+        buildDeferredIndexes,
+        // Cache only registry syntax, keyed by exact source text. Re-running
+        // graph resolution is still necessary: unrelated files can replace a
+        // target, even when the dispatcher text is unchanged.
+        pool ? undefined : (this.registryInputs ??= new RegistryInputCache())
       );
     } catch {
       // synthesis is additive and optional; ignore failures
@@ -3407,10 +3412,14 @@ export class ReferenceResolver {
     return pythonPackageImporters(this.context, initFiles);
   }
 
-  /** The resolution context, reading build configs from disk rather than the file cache. */
+  /** Probe and read build configs from disk rather than the per-pass caches. */
   private diskContext(): ResolutionContext {
     return {
       ...this.context,
+      fileExists: (filePath: string) => {
+        const abs = lexicalPathWithinRoot(this.projectRoot, filePath);
+        return abs !== null && fs.existsSync(abs);
+      },
       readFile: (filePath: string) => {
         try {
           const abs = path.join(this.projectRoot, filePath);
