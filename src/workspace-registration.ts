@@ -3,12 +3,14 @@ import * as path from 'path';
 import { findNearestCodeGraphRoot, isCodeGraphDataDir, unsafeConfiguredIndexRootReason } from './directory';
 import type { QueryBuilder } from './db/queries';
 import type { IndexProgress, RegistrationScan, SyncResult } from './extraction';
+import type { ProgressActivity } from './progress-activity';
 import { escapesRoot } from './utils';
 import { editWorkspaceConfig, loadScanDirectories } from './workspace-config';
 
 export interface WorkspaceRegistrationOptions {
   readonly allowInitialize?: boolean;
   readonly onProgress?: (progress: IndexProgress) => void;
+  readonly activity?: ProgressActivity;
 }
 
 export interface WorkspaceRegistrationResult {
