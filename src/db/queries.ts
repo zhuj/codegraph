@@ -6055,6 +6055,14 @@ export class QueryBuilder {
       .all() as Array<{ language: Language; files: number; parsed: number }>;
   }
 
+  /** The two facts needed to size explore responses without scanning nodes or edges. */
+  getIndexInventory(): { fileCount: number; hasNodes: boolean } {
+    const row = this.db.prepare(`SELECT
+      (SELECT COUNT(*) FROM files) AS file_count,
+      EXISTS(SELECT 1 FROM nodes) AS has_nodes`).get() as { file_count: number; has_nodes: number };
+    return { fileCount: row.file_count, hasNodes: row.has_nodes === 1 };
+  }
+
   /**
    * Get graph statistics
    */

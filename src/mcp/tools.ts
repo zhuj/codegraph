@@ -2415,8 +2415,8 @@ export class ToolHandler {
     if (!this.cg) return visible;
 
     try {
-      const stats = this.cg.getStats();
-      const budget = getExploreBudget(stats.fileCount);
+      const { fileCount } = this.cg.getIndexInventory();
+      const budget = getExploreBudget(fileCount);
 
       // Tiny-repo tool gating: on projects under TINY_REPO_FILE_THRESHOLD
       // files, only expose the core trio (search, node, explore) — one
@@ -2450,7 +2450,7 @@ export class ToolHandler {
       // The gate trims only the default surface. An explicit
       // CODEGRAPH_MCP_TOOLS allowlist is the operator's choice and wins on
       // any repo size, so every tool it names stays listed (#3462).
-      if (!toolAllowlist() && stats.fileCount < TINY_REPO_FILE_THRESHOLD) {
+      if (!toolAllowlist() && fileCount < TINY_REPO_FILE_THRESHOLD) {
         visible = visible.filter(t => TINY_REPO_CORE_TOOLS.has(t.name));
       }
 
@@ -2458,7 +2458,7 @@ export class ToolHandler {
         if (tool.name === 'codegraph_explore') {
           return {
             ...tool,
-            description: `${tool.description} Exploration guidance — advisory only, NOT a quota: ~${budget} focused calls usually cover this project (${stats.fileCount.toLocaleString()} files indexed), and extra calls are never rejected or rate-limited.`,
+            description: `${tool.description} Exploration guidance — advisory only, NOT a quota: ~${budget} focused calls usually cover this project (${fileCount.toLocaleString()} files indexed), and extra calls are never rejected or rate-limited.`,
           };
         }
         return tool;
@@ -4486,15 +4486,14 @@ export class ToolHandler {
     const projectRoot = cg.getProjectRoot();
 
     // Resolve adaptive output budget from project size. Falls back to the
-    // largest-tier defaults if stats aren't available, which preserves
-    // pre-#185 behavior for callers that hit the rare stats failure.
+    // largest-tier defaults if the inventory isn't available.
     let budget: ExploreOutputBudget;
     let indexedFileCount = -1;
-    let indexedNodeCount = -1;
+    let hasIndexedNodes = true;
     try {
-      const stats = cg.getStats();
-      indexedFileCount = stats.fileCount;
-      indexedNodeCount = stats.nodeCount;
+      const inventory = cg.getIndexInventory();
+      indexedFileCount = inventory.fileCount;
+      hasIndexedNodes = inventory.hasNodes;
       budget = getExploreOutputBudget(indexedFileCount);
     } catch {
       budget = getExploreOutputBudget(Infinity);
@@ -4691,7 +4690,7 @@ export class ToolHandler {
         ? ` (no indexed file uniquely matches ${unresolvedPathSpans.map((s) => `\`${s}\``).join(', ')})`
         : '';
       let explanation = '\n\nExplore matches symbol/file names and indexed code words lexically, not by meaning.';
-      if (indexedNodeCount === 0) {
+      if (!hasIndexedNodes) {
         explanation += '\nThis project has nothing indexed.';
       } else {
         const miss = cg.getExploreMissDiagnostics(matchQuery);
@@ -7981,14 +7980,9 @@ export class ToolHandler {
     // grep + Read (which costs more tokens). The server never rejects or
     // rate-limits extra explore calls, and the note says so explicitly.
     let budgetBlock: string[] = [];
-    if (budget.includeBudgetNote) {
-      try {
-        const stats = cg.getStats();
-        const callBudget = getExploreBudget(stats.fileCount);
-        budgetBlock = ['', `> **Exploration guidance — advisory only, NOT a quota: this project (~${stats.fileCount.toLocaleString()} files indexed) is usually covered in ≈${callBudget} focused explore calls, and extra calls are never rejected or rate-limited.** If the response above does not fully cover your question, run another codegraph_explore on the uncovered symbols — it is cheaper and more complete than Read. Only stop exploring when the response actually covers the flow you asked about.`];
-      } catch {
-        // Stats unavailable — skip budget note
-      }
+    if (budget.includeBudgetNote && indexedFileCount >= 0) {
+      const callBudget = getExploreBudget(indexedFileCount);
+      budgetBlock = ['', `> **Exploration guidance — advisory only, NOT a quota: this project (~${indexedFileCount.toLocaleString()} files indexed) is usually covered in ≈${callBudget} focused explore calls, and extra calls are never rejected or rate-limited.** If the response above does not fully cover your question, run another \`codegraph_explore\` on the uncovered symbols — it is cheaper and more complete than Read. Only stop exploring when the response actually covers the flow you asked about.`];
     }
 
     // FIT THE EPILOGUE (CG-26). Before this, the epilogue was emitted whole and

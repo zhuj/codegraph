@@ -302,7 +302,7 @@ describe('codegraph_explore — the note follows what the render cut', () => {
   const explore = async (query: string, fileCount?: number): Promise<string> => {
     const spy = fileCount === undefined
       ? null
-      : vi.spyOn(cg, 'getStats').mockReturnValue({ fileCount, nodeCount: 50 } as ReturnType<CodeGraph['getStats']>);
+      : vi.spyOn(cg, 'getIndexInventory').mockReturnValue({ fileCount, hasNodes: true });
     try {
       const result = await handler.execute('codegraph_explore', { query });
       return result.content?.[0]?.text ?? '';
@@ -386,7 +386,7 @@ describe('codegraph_explore — a dedup remainder folded into the back-reference
   });
 
   it('does not call the file complete when the folded lines were never sent', async () => {
-    const spy = vi.spyOn(cg, 'getStats').mockReturnValue({ fileCount: 1000, nodeCount: 50 } as ReturnType<CodeGraph['getStats']>);
+    const spy = vi.spyOn(cg, 'getIndexInventory').mockReturnValue({ fileCount: 1000, hasNodes: true });
     try {
       const session = new ExploreSessionState();
       const run = (query: string) =>

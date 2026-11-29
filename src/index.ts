@@ -2787,6 +2787,11 @@ export class CodeGraph {
   // Graph Statistics
   // ===========================================================================
 
+  /** Size and emptiness of the indexed inventory, without full graph statistics. */
+  getIndexInventory(): { fileCount: number; hasNodes: boolean } {
+    return this.queries.getIndexInventory();
+  }
+
   /**
    * Get statistics about the knowledge graph
    */
