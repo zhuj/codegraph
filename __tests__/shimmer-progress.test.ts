@@ -241,10 +241,52 @@ describe('progress output follows the animation clock', () => {
     expect(h.writes.join('')).not.toMatch(/[\r\x1b]/);
   });
 
+  it('logs only changed nonempty linking details within a redirected phase', async () => {
+    const h = mainHarness(false);
+    h.ui.onProgress({ phase: 'linking', current: 0, total: 10 });
+    const go = { phase: 'linking', current: 1, total: 10, detail: 'Matching Go interface implementations' };
+    h.ui.onProgress(go);
+    h.ui.onProgress({ ...go, current: 2 });
+    h.ui.onProgress({ ...go, current: 3, detail: '' });
+    h.ui.onProgress({ ...go, current: 4 });
+    h.ui.onProgress({ ...go, current: 5, detail: 'Matching Java virtual calls' });
+    await h.ui.stop();
+
+    expect(h.writes).toEqual([
+      'Linking dynamic dispatch...\n',
+      'Linking dynamic dispatch: Matching Go interface implementations...\n',
+      'Linking dynamic dispatch: Matching Java virtual calls...\n',
+    ]);
+  });
+
+  it('shows changing linking details and ongoing percentages on the animation clock', async () => {
+    const h = mainHarness();
+    const [worker] = h.workers;
+    if (!worker) throw new Error('Expected a TTY worker');
+    const animation = workerHarness(false, new ShimmerState(worker.workerData.progress));
+
+    h.ui.onProgress({ phase: 'linking', current: 2, total: 10, detail: 'Matching Go interface implementations' });
+    animation.tick(150);
+    h.ui.onProgress({ phase: 'linking', current: 7, total: 10, detail: 'Matching Java virtual calls' });
+    animation.tick(300);
+    const framesBeforeNextVisibleTick = animation.writes.length;
+    animation.tick(450);
+    const frames = [...animation.writes];
+    animation.port.emit('message', { type: 'stop' });
+    await h.ui.stop();
+
+    expect(framesBeforeNextVisibleTick).toBe(1);
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toMatch(/Linking dynamic dispatch: Matching Go interface implementations.*20%/);
+    expect(frames[1]).toMatch(/Linking dynamic dispatch: Matching Java virtual calls.*70%/);
+    expect(h.writes.join('').match(/Linking dynamic dispatch/g)).toHaveLength(1);
+  });
+
   describe.each([
     ['rebuilding-indexes', 'Rebuilding database indexes'],
     ['resolving-deferred', 'Resolving deferred links'],
     ['finalizing', 'Finalizing database'],
+    ['publishing-links', 'Publishing synthesized edges'],
   ])('indeterminate phase %s', (phase, label) => {
     it('prints the plain label without a percentage', async () => {
       const h = mainHarness(false);

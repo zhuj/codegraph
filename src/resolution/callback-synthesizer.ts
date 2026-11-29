@@ -748,31 +748,33 @@ async function cppOverrideEdges(queries: QueryBuilder, ctx: ResolutionContext, o
       .map((e) => queries.getNodeById(e.target))
       .filter((n): n is Node => !!n && n.kind === 'method');
   const overridable = (m: Node): boolean => cppSpecializationArguments(m, ctx) === null;
-  for (const cls of queries.iterateNodesByKind('class')) {
-    if ((++scanned255 & 63) === 0) await onYield();
-    const subMethods = methodsOf(cls.id).filter((n) => n.language === 'cpp');
-    if (subMethods.length === 0) continue;
-    for (const ext of queries.getOutgoingEdges(cls.id, ['extends'])) {
-      const base = queries.getNodeById(ext.target);
-      if (!base || base.language !== 'cpp' || base.id === cls.id) continue;
-      const baseMethods = new Map(methodsOf(base.id).filter(overridable).map((m) => [m.name, m]));
-      let added = 0;
-      for (const m of subMethods) {
-        if (added >= MAX_CALLBACKS_PER_CHANNEL) break;
-        const bm = baseMethods.get(m.name);
-        if (!bm || bm.id === m.id || !overridable(m)) continue;
-        const key = `${bm.id}>${m.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        edges.push({
-          source: bm.id,
-          target: m.id,
-          kind: 'calls',
-          line: bm.startLine,
-          provenance: 'heuristic',
-          metadata: { synthesizedBy: 'cpp-override', via: m.name, registeredAt: `${m.filePath}:${m.startLine}` },
-        });
-        added++;
+  for (const candidates of queries.iterateOverrideCandidateBatches('cpp')) {
+    await onYield();
+    for (const [classId, supers] of candidates) {
+      if ((++scanned255 & 63) === 0) await onYield();
+      const subMethods = methodsOf(classId).filter((n) => n.language === 'cpp');
+      for (const ext of supers) {
+        const base = queries.getNodeById(ext.target);
+        if (!base || base.language !== 'cpp' || base.id === classId) continue;
+        const baseMethods = new Map(methodsOf(base.id).filter(overridable).map((m) => [m.name, m]));
+        let added = 0;
+        for (const m of subMethods) {
+          if (added >= MAX_CALLBACKS_PER_CHANNEL) break;
+          const bm = baseMethods.get(m.name);
+          if (!bm || bm.id === m.id || !overridable(m)) continue;
+          const key = `${bm.id}>${m.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          edges.push({
+            source: bm.id,
+            target: m.id,
+            kind: 'calls',
+            line: bm.startLine,
+            provenance: 'heuristic',
+            metadata: { synthesizedBy: 'cpp-override', via: m.name, registeredAt: `${m.filePath}:${m.startLine}` },
+          });
+          added++;
+        }
       }
     }
   }
@@ -1796,24 +1798,13 @@ async function interfaceOverrideEdges(queries: QueryBuilder, ctx: ResolutionCont
   // its own.
   const goPromotion = goPromotions(queries, methodsOf);
   const promoted: { cls: Node; methods: Node[]; left: number }[] = [];
-  // Concrete-side kinds vary by language: `class` covers Java / Kotlin /
-  // C# / TS / Swift-classes / Scala-classes; `struct` covers Swift value
-  // types that conform to protocols. Iterate both. A Go defined type
-  // (`type HandlerFunc func(…)`) holds its methods as a struct does, as a
-  // `type_alias`; that kind is walked for Go alone.
-  const concreteKinds = ['class', 'struct', 'union'] as const;
-  const concrete = [
-    ...concreteKinds.map((kind) => () => queries.iterateNodesByKind(kind)),
-    () => queries.iterateNodesByKindIn('type_alias', ['go']),
-  ];
-  for (const nodesOfKind of concrete) {
-  for (const cls of nodesOfKind()) {
+  for (const candidates of queries.iterateOverrideCandidateBatches('interface')) {
+  await onYield();
+  for (const [classId, sups] of candidates) {
     if ((++scanned255 & 63) === 0) await onYield();
-    // A class can only emit here if it HAS a supertype edge — check that
-    // (one edge query) before materializing its methods: most classes in a
-    // typical graph extend/implement nothing and skip in one hop.
-    const sups = queries.getOutgoingEdges(cls.id, ['implements', 'extends']);
-    if (sups.length === 0) continue;
+    const cls = queries.getNodeById(classId);
+    // Unlike a general alias, a Go defined type can hold its own methods.
+    if (!cls || (cls.kind === 'type_alias' && cls.language !== 'go')) continue;
     const implMethods = methodsOf(cls.id).filter((n) => IFACE_OVERRIDE_LANGS.has(n.language));
     // A Go struct that satisfies an interface (a synthesized edge) may do so
     // with promoted methods alone. Its declared `implements` edges are the
@@ -5599,10 +5590,20 @@ function manualMockNodeIds(ctx: ResolutionContext): Set<string> {
   }
   return ids;
 }
+
+export type SynthesisProgress = (done: number, total: number, detail?: string) => void;
+
+const LINKING_DETAILS: Partial<Record<string, string>> = {
+  cppEdges: 'Linking C++ overrides',
+  ifaceEdges: 'Linking interface dispatch',
+  cFnPtrEdges: 'Linking C/C++ function pointers',
+  cppTemplateEdges: 'Linking C++ template dispatch',
+};
+
 export async function synthesizeCallbackEdges(
   queries: QueryBuilder,
   ctx: ResolutionContext,
-  onProgress?: (done: number, total: number) => void,
+  onProgress?: SynthesisProgress,
   // A live resolver pool to fan the independent passes across (structural type
   // so this file never imports the pool — resolver-worker imports THIS file).
   // Null/omitted → the sequential path, byte-identical to the pool path.
@@ -5635,13 +5636,21 @@ export async function synthesizeCallbackEdges(
   // be fractional steps from within-pass reporting. Callbacks do not redraw.
   let passesDone = 0;
   let lastPct = -1;
+  let reported = 0;
+  let detail: string | undefined;
+  let lastDetail: string | undefined;
   const emit = (value: number): void => {
     if (!onProgress) return;
-    const v = Math.min(value, SYNTH_PROGRESS_STEPS);
-    const pct = Math.floor((v / SYNTH_PROGRESS_STEPS) * 100);
-    if (pct === lastPct) return;
+    reported = Math.max(reported, Math.min(value, SYNTH_PROGRESS_STEPS));
+    const pct = Math.floor((reported / SYNTH_PROGRESS_STEPS) * 100);
+    if (pct === lastPct && detail === lastDetail) return;
     lastPct = pct;
-    onProgress(v, SYNTH_PROGRESS_STEPS);
+    lastDetail = detail;
+    onProgress(reported, SYNTH_PROGRESS_STEPS, detail);
+  };
+  const setDetail = (value: string | undefined): void => {
+    detail = value;
+    emit(passesDone);
   };
   // A single long pass otherwise parks the bar between steps; a pass that
   // takes this callback reports a 0..1 fraction of its own work, surfaced
@@ -5695,6 +5704,7 @@ export async function synthesizeCallbackEdges(
   };
 
   const tGoMethod = startTiming();
+  if (has('go')) setDetail('Linking cross-file Go methods');
   const goMethodContains = has('go') ? await goCrossFileMethodContainsEdges(queries, yieldToLoop) : NONE;
   for (let i = 0; i < goMethodContains.length; i += 2000) {
     queries.insertEdges(goMethodContains.slice(i, i + 2000));
@@ -5702,6 +5712,7 @@ export async function synthesizeCallbackEdges(
     await foldIfOver();
   }
   await yieldToLoop();
+  detail = undefined;
   __mark('goMethodContains', tGoMethod);
 
   // Go implicit `implements` edges must be synthesized AND persisted next: the
@@ -5709,6 +5720,7 @@ export async function synthesizeCallbackEdges(
   // Go has none statically. (Other languages already have static implements
   // edges from extraction, so they don't need this pre-pass.)
   const tGoImpl = startTiming();
+  if (has('go')) setDetail('Matching Go interface implementations');
   const goImpl = has('go') ? await goImplementsEdges(queries, ctx, yieldToLoop) : NONE;
   for (let i = 0; i < goImpl.length; i += 2000) {
     queries.insertEdges(goImpl.slice(i, i + 2000));
@@ -5716,6 +5728,7 @@ export async function synthesizeCallbackEdges(
     await foldIfOver();
   }
   await yieldToLoop();
+  detail = undefined;
   __mark('goImplements', tGoImpl);
 
   // Run the independent passes (see SYNTH_PASSES). Their results are merged in
@@ -5727,12 +5740,14 @@ export async function synthesizeCallbackEdges(
   // the worker; a pass that fails on a worker falls back to running on the main
   // thread, so a worker crash isolates to a retry instead of failing synthesis.
   const passEdges: Edge[][] = new Array<Edge[]>(SYNTH_PASSES.length).fill(NONE);
-  const runPassOnMain = async (i: number): Promise<void> => {
+  const runPassOnMain = async (i: number, showDetail = true): Promise<void> => {
     const pass = SYNTH_PASSES[i]!;
     const t0 = startTiming();
     reportCurrentDirectory('.');
+    if (showDetail) setDetail(LINKING_DETAILS[pass.name]);
     passEdges[i] = await pass.run(queries, ctx, yieldToLoop, subProgress, pool ? undefined : registryInputs);
     await yieldToLoop();
+    if (showDetail) detail = undefined;
     markPass(pass.name, startTiming() - t0);
   };
 
@@ -5749,7 +5764,6 @@ export async function synthesizeCallbackEdges(
   // main-thread retry keeps coverage. Skipping loses only that pass's
   // synthesized edges; the index still completes.
   const MAIN_RETRY_MAX_NODES = 1_500_000;
-  const graphNodes = queries.getNodeAndEdgeCount().nodes;
 
   // Files whose text could feed a pass (inputs that produce NO edges included,
   // e.g. an over-cap channel: deleting one may make the full pass viable). It
@@ -5781,13 +5795,21 @@ export async function synthesizeCallbackEdges(
 
   const tPasses = startTiming();
   if (pool && gatedIn.length > 1) {
+    let graphNodes: number | undefined;
+    const active = new Map<number, string>();
     const runPooled = async (i: number): Promise<void> => {
       const pass = SYNTH_PASSES[i]!;
+      const label = LINKING_DETAILS[pass.name];
+      if (label && onProgress) {
+        active.set(i, label);
+        setDetail(active.values().next().value);
+      }
       try {
         const out = await pool.runSynthPass(pass.name);
         passEdges[i] = out.edges;
         markPass(pass.name, out.ms);
       } catch (err) {
+        graphNodes ??= queries.getNodeAndEdgeCount().nodes;
         if (graphNodes > MAIN_RETRY_MAX_NODES) {
           // Worker died at a scale where the main-thread retry is a process
           // OOM risk: skip the pass, keep the index alive, and say so.
@@ -5799,7 +5821,9 @@ export async function synthesizeCallbackEdges(
         }
         // Worker-side failure (crash, OOM, unknown pass after a version
         // mismatch): retry this one pass on the main thread.
-        await runPassOnMain(i);
+        await runPassOnMain(i, false);
+      } finally {
+        if (active.delete(i)) setDetail(active.values().next().value);
       }
     };
     // One pass per worker at a time, heaviest first. Handing every pass out

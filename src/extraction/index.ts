@@ -87,11 +87,13 @@ const WORKER_RECYCLE_INTERVAL = 250;
  */
 export interface IndexProgress {
   phase: 'scanning' | 'parsing' | 'storing' | 'resolving' | 'linking'
-    | 'rebuilding-indexes' | 'resolving-deferred' | 'finalizing';
+    | 'rebuilding-indexes' | 'resolving-deferred' | 'publishing-links' | 'finalizing';
   current: number;
   /** Zero when the amount of work is not known. */
   total: number;
   currentFile?: string;
+  /** Optional description of the current work within a phase. */
+  detail?: string;
 }
 
 /**

@@ -16,12 +16,14 @@ const PHASE_NAMES: Record<string, string> = {
   'resolving-deferred': 'Resolving deferred links',
   finalizing: 'Finalizing database',
   linking: 'Linking dynamic dispatch',
+  'publishing-links': 'Publishing synthesized edges',
 };
 
 export interface IndexProgress {
   phase: string;
   current: number;
   total: number;
+  readonly detail?: string;
 }
 
 export interface ShimmerProgress {
@@ -30,9 +32,18 @@ export interface ShimmerProgress {
   stop: () => Promise<void>;
 }
 
+function linkingDetail(progress: IndexProgress): string | undefined {
+  return progress.phase === 'linking' ? progress.detail?.trim() : undefined;
+}
+
+function phaseLabel(phase: string, detail?: string): string {
+  const name = PHASE_NAMES[phase] || phase;
+  return detail ? `${name}: ${detail}` : name;
+}
+
 export function createShimmerProgress(root: string = process.cwd()): ShimmerProgress {
   // Piped/redirected stdout: `\r`-rewriting animation frames are garbage in a
-  // log file — emit one plain line per phase instead (#1281).
+  // log file — emit plain progress lines instead (#1281).
   if (process.stdout.isTTY !== true) {
     return createPlainProgress();
   }
@@ -88,7 +99,6 @@ export function createShimmerProgress(root: string = process.cwd()): ShimmerProg
         if (latest) completed.push(latest);
         beginActivityPhase(activity);
       }
-      const phaseName = PHASE_NAMES[progress.phase] || progress.phase;
       lastPhase = progress.phase;
 
       let percent = -1;
@@ -100,13 +110,14 @@ export function createShimmerProgress(root: string = process.cwd()): ShimmerProg
       }
       latest = {
         epoch: activityEpoch(activity),
-        phaseName,
+        phaseName: phaseLabel(progress.phase),
         percent,
         count,
       };
       // Retain even the last update in a burst. Only the animation clock reads
       // this slot: no progress messages, timers, stdout writes or dropped tail.
-      state.update(latest);
+      const detail = linkingDetail(progress);
+      state.update(detail ? { ...latest, phaseName: phaseLabel(progress.phase, detail) } : latest);
     },
 
     stop() {
@@ -142,19 +153,21 @@ export function createShimmerProgress(root: string = process.cwd()): ShimmerProg
 }
 
 /**
- * Non-TTY fallback: one plain line per phase, no rewrites, no ANSI.
+ * Non-TTY fallback: one plain line per phase plus changes in linking detail.
  * Completion details (counts, timings) are printed by the caller's result
- * summary, so phase starts are all that's worth logging here.
+ * summary. No rewrites or ANSI.
  */
 function createPlainProgress(): ShimmerProgress {
   let lastPhase = '';
+  let lastDetail: string | undefined;
 
   return {
     onProgress(progress: IndexProgress) {
-      if (progress.phase === lastPhase) return;
+      const detail = linkingDetail(progress);
+      if (progress.phase === lastPhase && (!detail || detail === lastDetail)) return;
       lastPhase = progress.phase;
-      const phaseName = PHASE_NAMES[progress.phase] || progress.phase;
-      process.stdout.write(`${phaseName}...\n`);
+      lastDetail = detail;
+      process.stdout.write(`${phaseLabel(progress.phase, detail)}...\n`);
     },
 
     stop() {
