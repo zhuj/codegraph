@@ -1691,6 +1691,61 @@ export class QueryBuilder {
   }
 
   /**
+   * Supertype sources in canonical node order, with each source's edges in
+   * getOutgoingEdges order. The covering node index provides bounded ID
+   * windows: sorting all the matching edges by node order would build a
+   * graph-sized temp sort, while probing each class from JS is mostly misses.
+   * Read unqualified edges so sync sees staged containment and implementations.
+   */
+  *iterateOverrideCandidateBatches(mode: 'interface' | 'cpp'): IterableIterator<ReadonlyMap<string, Edge[]>> {
+    const selectIds = this.db.prepare('SELECT id FROM nodes WHERE kind = ? ORDER BY file_path, start_line, id');
+    const collect = (batch: string[]): ReadonlyMap<string, Edge[]> => {
+      const marks = batch.map(() => '?').join(',');
+      const kinds = mode === 'cpp' ? "kind = 'extends'" : "kind IN ('extends', 'implements')";
+      const supers = this.edgeKindStmt(`SELECT * FROM edges WHERE source IN (${marks}) AND ${kinds}
+        ORDER BY source, kind, target, line, col`).all(...batch) as EdgeRow[];
+      if (supers.length === 0) return new Map();
+      const bySource = new Map<string, EdgeRow[]>();
+      for (const row of supers) {
+        const group = bySource.get(row.source);
+        if (group) group.push(row);
+        else bySource.set(row.source, [row]);
+      }
+      let sources = batch;
+      if (mode === 'cpp') {
+        const candidates = [...bySource.keys()];
+        const marks = candidates.map(() => '?').join(',');
+        // EXISTS keeps both sides of the staged view on indexed source
+        // lookups; a direct join can materialize the whole containment view.
+        const containers = this.edgeKindStmt(`SELECT n.id FROM nodes n WHERE n.id IN (${marks}) AND EXISTS (
+          SELECT 1 FROM edges e WHERE e.source = n.id AND e.kind = 'contains' AND EXISTS (
+            SELECT 1 FROM nodes m WHERE m.id = e.target AND m.kind = 'method' AND m.language = 'cpp'
+          )
+        )`).all(...candidates) as { id: string }[];
+        const eligible = new Set(containers.map(({ id }) => id));
+        sources = batch.filter((id) => eligible.has(id));
+      }
+      const ordered = new Map<string, Edge[]>();
+      for (const id of sources) {
+        const rows = bySource.get(id);
+        if (rows) ordered.set(id, rows.map(rowToEdge));
+      }
+      return ordered;
+    };
+    const kinds = mode === 'cpp' ? ['class'] : ['class', 'struct', 'union', 'type_alias'];
+    for (const kind of kinds) {
+      let batch: string[] = [];
+      for (const { id } of selectIds.iterate(kind) as IterableIterator<{ id: string }>) {
+        batch.push(id);
+        if (batch.length < SQLITE_PARAM_CHUNK_SIZE) continue;
+        yield collect(batch);
+        batch = [];
+      }
+      if (batch.length) yield collect(batch);
+    }
+  }
+
+  /**
    * iterateNodesByKind narrowed to some languages, in the same canonical
    * order — the ORDER BY is total (`id` is unique), so this yields exactly the
    * nodes a caller filtering iterateNodesByKind by language would keep, in the

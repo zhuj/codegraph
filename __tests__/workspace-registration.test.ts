@@ -141,6 +141,41 @@ describe('workspace registration', () => {
     expect(inspect((graph) => graph.searchNodes('editAfterRegistration'))).toEqual([]);
   });
 
+  it('links an existing Go interface to a newly enrolled implementation before publishing', async () => {
+    config('directories: [kept]\n');
+    write('kept/api.go', 'package api\ntype Runner interface { Run() }\n');
+    write(`${deep}/type.go`, 'package worker\ntype Worker struct {}\n');
+    write(`${deep}/method.go`, 'package worker\nfunc (w Worker) Run() {}\n');
+    await index();
+
+    const implementations = () => inspect((graph) => graph.searchNodes('Run')
+      .filter(({ node }) => node.filePath === 'kept/api.go' && node.name === 'Run')
+      .flatMap(({ node }) => graph.getCallees(node.id))
+      .filter(({ edge }) => edge.metadata?.synthesizedBy === 'interface-impl'));
+    expect(implementations()).toEqual([]);
+
+    const stages: string[] = [];
+    await register(path.join(root, deep), { onProgress: ({ phase, detail }) => {
+      if (detail) stages.push(detail);
+      if (phase === 'publishing-links') stages.push(phase);
+    } });
+
+    const linked = implementations();
+    expect(linked).toHaveLength(1);
+    expect(linked[0]).toMatchObject({ node: { filePath: `${deep}/method.go` }, edge: { provenance: 'heuristic' } });
+    expect([...new Set(stages)]).toEqual([
+      'Linking cross-file Go methods',
+      'Matching Go interface implementations',
+      'Linking interface dispatch',
+      'publishing-links',
+    ]);
+
+    const rebuilt = await CodeGraph.recreate(root);
+    try { expect((await rebuilt.indexAll()).success).toBe(true); }
+    finally { rebuilt.close(); }
+    expect(implementations().map(({ edge }) => edge)).toEqual(linked.map(({ edge }) => edge));
+  });
+
   it('expands an ancestor without revisiting the already covered subtree', async () => {
     config(`directories:\n  - ${deep}/old\n`);
     const existing = `${deep}/old/old.ts`;

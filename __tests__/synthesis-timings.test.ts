@@ -5,7 +5,8 @@ import * as path from 'node:path';
 import { DatabaseConnection } from '../src/db';
 import { QueryBuilder } from '../src/db/queries';
 import { createResolver } from '../src/resolution';
-import { synthesizeCallbackEdges } from '../src/resolution/callback-synthesizer';
+import { SYNTH_PASSES, synthesizeCallbackEdges } from '../src/resolution/callback-synthesizer';
+import { SynthesisStage } from '../src/db/synthesis-stage';
 
 describe('synthesis timings', () => {
   let dir: string;
@@ -54,20 +55,50 @@ describe('synthesis timings', () => {
   it('includes sync publication in the total and reports its duration separately', async () => {
     const resolver = createResolver(dir, queries);
     vi.stubEnv('CODEGRAPH_SYNTH_TIMINGS', '1');
+    const observed: string[] = [];
+    const publish = SynthesisStage.prototype.publish;
+    vi.spyOn(SynthesisStage.prototype, 'publish').mockImplementation(function (this: SynthesisStage, backpressure) {
+      observed.push('publish');
+      return publish.call(this, backpressure);
+    });
 
     await resolver.refreshSynthesis(db.getPath(), (done) => { if (done === 0) now += 7; }, () => {
       now += 13;
       return Promise.resolve();
-    });
+    }, { reuseRegistryInputs: false, onPublish: () => observed.push('progress') });
 
+    expect(observed).toEqual(['progress', 'publish']);
     expect(logs.filter((line) => line.startsWith('[phase-timing] callback-synthesis'))).toEqual([
       '[phase-timing] callback-synthesis-publish: 26ms',
       '[phase-timing] callback-synthesis: 33ms',
     ]);
   });
 
+  it('reports a heavy pass before it starts without counting the staged graph', async () => {
+    const ctx = createResolver(dir, queries).getResolutionContext();
+    vi.spyOn(queries, 'getDistinctFileLanguages').mockReturnValue(new Set(['java', 'cpp']));
+    const count = vi.spyOn(queries, 'getNodeAndEdgeCount');
+    let active: string | undefined;
+    const seenAtStart: Array<string | undefined> = [];
+    for (const name of ['ifaceEdges', 'cFnPtrEdges']) {
+      const pass = SYNTH_PASSES.find((entry) => entry.name === name);
+      if (!pass) throw new Error(`Missing pass ${name}`);
+      vi.spyOn(pass, 'run').mockImplementation(async () => {
+        seenAtStart.push(active);
+        return [];
+      });
+    }
+
+    await synthesizeCallbackEdges(queries, ctx, (_done, _total, detail) => { active = detail; });
+
+    expect(seenAtStart).toEqual(['Linking interface dispatch', 'Linking C/C++ function pointers']);
+    expect(count).not.toHaveBeenCalled();
+  });
+
   it('measures pooled passes and input collection independently of merge and insertion', async () => {
     const ctx = createResolver(dir, queries).getResolutionContext();
+    vi.spyOn(queries, 'getDistinctFileLanguages').mockReturnValue(new Set(['typescript']));
+    const graphCount = vi.spyOn(queries, 'getNodeAndEdgeCount');
     const files = Array.from({ length: 80 }, (_, i) => `file${i}.ts`);
     vi.spyOn(ctx, 'getAllFiles').mockReturnValue(files);
     vi.spyOn(ctx, 'readFile').mockImplementation(() => { now += 1; return null; });
@@ -75,14 +106,17 @@ describe('synthesis timings', () => {
       id, name: id, qualifiedName: id, kind: 'function', language: 'typescript', filePath: `${id}.ts`,
       startLine: 1, endLine: 1, startColumn: 0, endColumn: 1, updatedAt: 0,
     })));
+    let active: string | undefined;
+    const starts: Array<string | undefined> = [];
     const pool = {
       size: 1,
       async runSynthPass(name: string) {
+        if (name === 'ifaceEdges') starts.push(active);
         return { edges: name === 'fieldEdges' ? [{ source: 'a', target: 'b', kind: 'calls' as const }] : [], ms: 1 };
       },
     };
 
-    const count = await synthesizeCallbackEdges(queries, ctx, undefined, pool, () => {
+    const count = await synthesizeCallbackEdges(queries, ctx, (_done, _total, detail) => { active = detail; }, pool, () => {
       now += 31;
       return null;
     }, () => { now += 11; });
@@ -94,6 +128,8 @@ describe('synthesis timings', () => {
     expect(logs).toContain('[synth-timing] dedupe-merge: 0ms');
     expect(logs).toContain('[synth-timing] insertMergedEdges: 31ms');
     expect(count).toBe(1);
+    expect(starts).toEqual(['Linking interface dispatch']);
+    expect(graphCount).not.toHaveBeenCalled();
     expect(queries.getOutgoingEdges('a').map((edge) => edge.target)).toEqual(['b']);
   });
 });

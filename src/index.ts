@@ -51,6 +51,7 @@ import {
 import type { ExtractionOrchestrator, IndexProgress, IndexResult, SyncResult } from './extraction';
 import { detectLanguage, hasGrammarLoadFailure, initGrammars, isFileLevelOnlyLanguage, yieldsSymbols } from './extraction/grammars';
 import type { ReferenceResolver, ResolutionResult } from './resolution';
+import type { SynthesisProgress } from './resolution/callback-synthesizer';
 import { engine } from './lazy-engine';
 import { GraphTraverser, GraphQueryManager } from './graph';
 import type { CallSiteRow } from './graph';
@@ -1065,11 +1066,12 @@ export class CodeGraph {
                 total,
               });
             },
-            (done, totalPasses) => {
+            (done, totalPasses, detail) => {
               options.onProgress?.({
                 phase: 'linking',
                 current: done,
                 total: totalPasses,
+                detail,
               });
             },
             // Looked up on each call: on a fresh index the valve only comes up with the pool.
@@ -2253,9 +2255,12 @@ export class CodeGraph {
           if (hold > 0) {
             this.armDeferredSynthesis(hold);
           } else {
-            await this.resolver.refreshSynthesis(this.db.getPath(), (done, total) => {
-              options.onProgress?.({ phase: 'linking', current: done, total });
-            }, backpressure, { reuseRegistryInputs: !recoveringIndex && !pendingSynthesis });
+            await this.resolver.refreshSynthesis(this.db.getPath(), (done, total, detail) => {
+              options.onProgress?.({ phase: 'linking', current: done, total, detail });
+            }, backpressure, {
+              reuseRegistryInputs: !recoveringIndex && !pendingSynthesis,
+              onPublish: () => options.onProgress?.({ phase: 'publishing-links', current: 0, total: 0 }),
+            });
             this.queries.setMetadata('synthesis_pending', '0');
             this.lastSynthesisAt = Date.now();
             synthesized = true;
@@ -2715,7 +2720,7 @@ export class CodeGraph {
    */
   async resolveReferencesBatched(
     onProgress?: (current: number, total: number) => void,
-    onSynthesisProgress?: (done: number, total: number) => void,
+    onSynthesisProgress?: SynthesisProgress,
     // The WAL valve's writer-side backstop, threaded into the batch loop's
     // pool-idle boundaries. Without it the valve's only lever during
     // resolution is timer-driven passive checkpoints, which the pool's

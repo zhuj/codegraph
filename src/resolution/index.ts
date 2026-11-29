@@ -59,7 +59,7 @@ import { resolveAliasBinding } from './alias-binding';
 import { readCargoWorkspaceCrateMap } from './frameworks/cargo-workspace';
 import { detectFrameworks, getAllFrameworkResolvers, getResolvingFrameworks } from './frameworks';
 import { clearDeclaredDependencies } from './frameworks/package-deps';
-import { RegistryInputCache, synthesizeCallbackEdges } from './callback-synthesizer';
+import { RegistryInputCache, synthesizeCallbackEdges, type SynthesisProgress } from './callback-synthesizer';
 import { loadWebRoot, PROJECT_CONFIG_FILENAME } from '../project-config';
 import { folderOf, inferPhpWebRoots, phpWebRootSnapshot, phpWebRootsMoved } from './php-web-root';
 import { PHP_DOCUMENT_ROOT } from '../extraction/languages/php';
@@ -2882,7 +2882,7 @@ export class ReferenceResolver {
   async resolveAndPersistBatched(
     onProgress?: (current: number, total: number) => void,
     batchSize: number = 5000,
-    onSynthesisProgress?: (done: number, total: number) => void,
+    onSynthesisProgress?: SynthesisProgress,
     // When provided, big batches fan out across a read-only resolver-worker
     // pool with results admitted in canonical order (see resolver-pool.ts).
     // Sequential fallback on any pool failure. CODEGRAPH_NO_PARALLEL_RESOLVE=1
@@ -3503,9 +3503,9 @@ export class ReferenceResolver {
   /** Replace synthesis only after every base-resolution pass has finished. */
   async refreshSynthesis(
     dbPath: string,
-    onProgress?: (done: number, total: number) => void,
+    onProgress?: SynthesisProgress,
     backpressure?: () => Promise<void> | null,
-    options?: { reuseRegistryInputs: boolean }
+    options?: { reuseRegistryInputs: boolean; onPublish?: () => void }
   ): Promise<number> {
     const tSynth = process.env.CODEGRAPH_SYNTH_TIMINGS ? Date.now() : undefined;
     this.clearCaches();
@@ -3515,6 +3515,7 @@ export class ReferenceResolver {
       fresh.pinnedPhpWebRoot = this.pinnedPhpWebRoot;
       const inputs = options?.reuseRegistryInputs ? (this.registryInputs ??= new RegistryInputCache()) : undefined;
       const count = await synthesizeCallbackEdges(stage.queries, fresh.context, onProgress, null, backpressure, undefined, inputs);
+      options?.onPublish?.();
       const tPublish = tSynth === undefined ? undefined : Date.now();
       try {
         await stage.publish(backpressure);

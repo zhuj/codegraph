@@ -51,6 +51,7 @@ import '../compile-cache';
 import { Command, Option } from 'commander';
 import * as path from 'path';
 import * as fs from 'fs';
+import type { IndexProgress } from '../extraction';
 import { getCodeGraphDir, makeGitignoreLocalOnly, isInitialized, hasSchemalessDb, hasForeignDbFile, unsafeConfiguredIndexRootReason, findNearestCodeGraphRoot, canonicalProjectRoot, resolveWorkspaceRoot, planFrontload, isTaskNotification, isAgentMessage, isCrossSessionMessage, stripSystemReminders, hasStructuralKeyword, extractCodeTokens, capPromptHookInjection, codeGraphDirName, DEFAULT_CODEGRAPH_DIR } from '../directory';
 import { extractProseCandidates } from '../search/identifier-segments';
 import { detectWorktreeIndexMismatch, worktreeMismatchWarning } from '../sync/worktree';
@@ -297,9 +298,10 @@ function formatDuration(ms: number): string {
  * Create a plain-text progress callback for --verbose mode.
  * No animations, no ANSI tricks — just timestamped lines to stdout.
  */
-function createVerboseProgress(): (progress: { phase: string; current: number; total: number; currentFile?: string }) => void {
+function createVerboseProgress(): (progress: IndexProgress) => void {
   let lastPhase = '';
   let lastPct = -1;
+  let lastDetail: string | undefined;
   const startTime = Date.now();
 
   return (progress) => {
@@ -308,8 +310,13 @@ function createVerboseProgress(): (progress: { phase: string; current: number; t
     if (progress.phase !== lastPhase) {
       lastPhase = progress.phase;
       lastPct = -1;
+      lastDetail = undefined;
       console.log(`[${elapsed}s] Phase: ${progress.phase}`);
     }
+    if (progress.detail && progress.detail !== lastDetail) {
+      console.log(`[${elapsed}s]   ${progress.detail}`);
+    }
+    lastDetail = progress.detail;
 
     if (progress.total > 0) {
       const pct = Math.floor((progress.current / progress.total) * 100);

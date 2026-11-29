@@ -17,6 +17,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Standalone bundles now include Bun, and the compiled library also runs under Bun 1.4.4 or later.
 - Animated indexing and sync progress shows the current directory in brackets without redrawing for every file or directory change.
 - Dynamic-dispatch linking reuses bounded source-line offsets and avoids unnecessary language scans and large temporary edge arrays.
+- Large workspace updates show which Go, interface, or C/C++ linking pass is running and when the results are being saved.
 
 - Configure multiple scan directories, exclusions, and the background sync interval in `.codegraph/config.yaml`, with immediate manual `index` and `sync` commands.
 - Commands discover the nearest `.codegraph` directory or symlink below your home directory, including a workspace whose index has not been built yet.
