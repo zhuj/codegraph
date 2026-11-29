@@ -28,7 +28,7 @@
     },
     "ui": {
       "name": "@colbymchenry/codegraph-ui",
-      "version": "1.6.3",
+      "version": "1.6.5",
       "dependencies": {
         "@xyflow/svelte": "^1.7.1",
       },
