@@ -3469,7 +3469,8 @@ export class ExtractionOrchestrator {
       const contentHash = previous && hashContent(content);
       // A later sync or indexFiles may write under different app settings.
       // Only reuse rows that the matching bulk extraction actually wrote.
-      if (previous?.bulkExtractionInputs === extractionStamp && previous.nodeCount > 0 && !previous.errors?.length &&
+      if (previous?.bulkExtractionInputs === extractionStamp &&
+        (previous.nodeCount > 0 || isFileLevelOnlyLanguage(previous.language)) && !previous.errors?.length &&
         previous.contentHash === contentHash && previous.language === detectLanguage(filePath, content, overrides, this.rootDir)) {
         if (nextSeq === nextToStore) {
           try { reportReused(filePath); }

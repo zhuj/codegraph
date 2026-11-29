@@ -640,6 +640,10 @@ To diagnose the remaining expensive passes on a particular project:
 CODEGRAPH_SYNTH_TIMINGS=1 codegraph index
 ```
 
+Use `CODEGRAPH_SYNTH_TIMINGS=all` to include short passes. The
+`callback-synthesis` total includes publication on sync; worker pass timings
+can overlap with input collection, so don't add them together.
+
 For a large change set, try `CODEGRAPH_SYNC_PARSE_WORKERS=4 codegraph sync`.
 Sync parsing is serial by default. The opt-in uses up to four available workers
 for changed files that fit in its source cache. It trades memory for faster

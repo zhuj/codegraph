@@ -6,6 +6,7 @@ import CodeGraph from '../src/index';
 import { DatabaseConnection } from '../src/db';
 import * as activity from '../src/progress-activity';
 import * as commentMask from '../src/resolution/strip-comments';
+import * as parser from '../src/extraction/tree-sitter';
 import { MAX_SOURCE_FILE_SIZE_BYTES } from '../src/file-limits';
 
 describe('in-place indexAll', () => {
@@ -54,6 +55,28 @@ describe('in-place indexAll', () => {
     expect(progress).toEqual([0, 1, 1]);
     expect(parseReports).toBe(0);
     expect(bulkFts).not.toHaveBeenCalled();
+    checkFts();
+  });
+
+  it('reuses compatible zero-symbol files but still parses changed file-level inputs', async () => {
+    write('config.yaml', 'name: original\n');
+    write('app.properties', 'name=stable\n');
+    expect((await graph.indexAll()).filesIndexed).toBe(2);
+    expect(graph.getFile('config.yaml')?.nodeCount).toBe(0);
+    const stable = graph.getFile('app.properties');
+    expect(stable?.nodeCount).toBe(0);
+    const parse = vi.spyOn(parser, 'extractFromSource');
+    const parsedPaths = () => parse.mock.calls.map(([file]) => file);
+
+    expect(await graph.indexAll()).toMatchObject({ success: true, filesIndexed: 2 });
+    expect(parsedPaths()).toEqual([]);
+
+    const before = graph.getFile('config.yaml')?.contentHash;
+    write('config.yaml', 'name: changed\n');
+    expect(await graph.indexAll()).toMatchObject({ success: true, filesIndexed: 2 });
+    expect(parsedPaths()).toEqual(['config.yaml']);
+    expect(graph.getFile('config.yaml')?.contentHash).not.toBe(before);
+    expect(graph.getFile('app.properties')).toEqual(stable);
     checkFts();
   });
 

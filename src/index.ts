@@ -883,7 +883,9 @@ export class CodeGraph {
       // 'indexing' and a crashed init is re-run from scratch; existing DBs
       // (re-index/sync) never take this path. Kill switch:
       // CODEGRAPH_NO_FAST_INIT=1 (same pattern as CODEGRAPH_NO_WAL_DEFER).
-      const freshDb = this.queries.getNodeAndEdgeCount().nodes === 0;
+      // A file-level-only workspace can have a completed index with no nodes.
+      // Its file records are reusable and should not enter the fresh-DB path.
+      const freshDb = this.queries.getNodeAndEdgeCount().nodes === 0 && this.queries.getLastIndexedAt() === null;
       const fastInit = process.env.CODEGRAPH_NO_FAST_INIT !== '1' && freshDb;
       if (fastInit) {
         try {
