@@ -117,29 +117,29 @@ export function inferPhpWebRoots(
   return roots;
 }
 
-/** What a snapshot reads while `codegraph.json` names the web root itself. */
-export const CONFIGURED_WEB_ROOT = 'webRoot';
+const CONFIGURED_WEB_ROOT_PREFIX = 'webRoot:';
 
 /**
  * A snapshot of the web roots resolution placed PHP's
  * `$_SERVER['DOCUMENT_ROOT']` includes under, for a later sync to compare:
- * CONFIGURED_WEB_ROOT under a `codegraph.json` `webRoot`, else each folder
- * holding such an include → its inferred root (null for none), as JSON.
+ * The configured root, prefixed to distinguish it from an inferred snapshot,
+ * or each folder → its inferred root (null for none), as JSON.
  */
-export function phpWebRootSnapshot(configured: string | null, inferred: ReadonlyMap<string, string | null>): string {
-  if (configured !== null) return CONFIGURED_WEB_ROOT;
-  return JSON.stringify(Object.fromEntries([...inferred].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
+export function phpWebRootSnapshot(roots: string | ReadonlyMap<string, string | null>): string {
+  if (typeof roots === 'string') return CONFIGURED_WEB_ROOT_PREFIX + roots;
+  return JSON.stringify(Object.fromEntries([...roots].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
 }
 
 /**
  * Whether the web roots moved for files a sync never touched, between two
- * snapshots (see phpWebRootSnapshot): `codegraph.json`'s `webRoot` came or
- * went, or a folder both know takes another root now. A folder only one knows
+ * snapshots (see phpWebRootSnapshot): the configured root changed, or a
+ * folder both know takes another root now. A folder only one knows
  * holds files the sync added, changed or removed, which it resolves anyway.
  */
 export function phpWebRootsMoved(before: string, now: string): boolean {
   if (before === now) return false;
-  if (before === CONFIGURED_WEB_ROOT || now === CONFIGURED_WEB_ROOT) return true;
+  // The old bare marker cannot prove which root resolved the existing edges.
+  if (before === 'webRoot' || before.startsWith(CONFIGURED_WEB_ROOT_PREFIX) || now.startsWith(CONFIGURED_WEB_ROOT_PREFIX)) return true;
   let was: Record<string, unknown>;
   let is: Record<string, unknown>;
   try {

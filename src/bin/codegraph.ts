@@ -1047,22 +1047,21 @@ program
 program
   .command('index [path]')
   .description('Rebuild the full index from scratch (same result as a fresh init)')
+  .addOption(new Option('--reuse', 'Scan in place and reuse compatible unchanged files without replacing the database').conflicts('resume'))
   .option('--resume', 'Recover a compatible interrupted index without replacing its database')
   .option('-f, --force', 'Index even if the path looks like your home directory or a filesystem root')
   .option('-q, --quiet', 'Suppress progress output')
   .option('-v, --verbose', 'Show detailed worker lifecycle and memory info')
-  .action(async (pathArg: string | undefined, options: { force?: boolean; quiet?: boolean; verbose?: boolean; resume?: boolean }) => {
-    const ancestor = options.resume ? null : nestedWorkspaceRoot(pathArg);
+  .action(async (pathArg: string | undefined, options: {
+    force?: boolean; quiet?: boolean; verbose?: boolean; reuse?: boolean; resume?: boolean;
+  }) => {
+    const ancestor = options.resume || options.reuse ? null : nestedWorkspaceRoot(pathArg);
     if (ancestor) {
       await registerFromCli(process.cwd(), ancestor, options);
       return;
     }
-    // An EXPLICIT path names the project to rebuild — it is never a hint to go
-    // looking for one. resolveProjectPath walks up to the nearest workspace
-    // ancestor, which is right for `codegraph query` run from a subdirectory,
-    // but for a full re-index it silently rebuilt the parent's graph under a
-    // normal "Done" when <path> had no index of its own (#1524). Only a bare
-    // `codegraph index` (cwd) may resolve upward.
+    // An explicit path must name the workspace itself (#1524), not silently
+    // reach up to a different index. Only a cwd-based invocation can walk up.
     const projectPath = pathArg ? path.resolve(pathArg) : resolveProjectPath();
 
     try {
@@ -1102,8 +1101,8 @@ program
           throw new Error(await daemonStopFailureMessage(realRoot, daemonStop));
         }
 
-        // Keep the writer slot through recreation AND indexing. A reconnecting
-        // proxy/daemon must not open the replacement database halfway through.
+        // Keep the writer slot through indexing. A reconnecting proxy or
+        // daemon must not race a rebuild or open a half-replaced database.
         const writer = tryAcquireWriterLock(projectPath, 'rebuild');
         if (writer.kind === 'taken') throw new Error(writerLockHeldMessage(writer.existing, writer.pidPath));
         try {
@@ -1133,16 +1132,11 @@ program
             }
             return;
           }
-          // `index` is a FULL re-index — identical to a fresh `init`. RECREATE the
-          // database from scratch (discard .codegraph/codegraph.db + its WAL) rather
-          // than opening the old graph and DELETE-ing every row. The clear-then-index
-          // approach reported "0 nodes" without the clear (#874); the recreate keeps
-          // that fixed AND avoids the failure mode where, on a large or pre-fix
-          // poisoned index, the per-row FTS delete churn wedged the main thread long
-          // enough to trip the liveness watchdog before scanning even began (#1067).
-          // Keep the shared index lock from before removal through indexing:
-          // registration or sync must not hold an orphaned writer connection.
-          await CodeGraph.withRecreatedIndex(projectPath, async (cg, index) => {
+          // Without --reuse, replace the database instead of paying per-row
+          // delete/FTS churn to recover a bad index (#1067). Both modes hold
+          // the shared index lock from before open/replacement until close.
+          const withIndex = options.reuse ? CodeGraph.withInPlaceIndex : CodeGraph.withRecreatedIndex;
+          await withIndex(projectPath, async (cg, index) => {
             // The DB + WAL paths let supervision distinguish a slow store
             // on degraded storage from a wedged writer (#1231).
             const supervision = installCommandSupervision('index', { progressPaths: [dbPath, `${dbPath}-wal`] });
@@ -1153,7 +1147,7 @@ program
               }
 
               const clack = await importESM('@clack/prompts');
-              clack.intro('Indexing project');
+              clack.intro(options.reuse ? 'Reindexing project in place' : 'Indexing project');
 
               // A closure so a re-index after opting gitignored child repos in
               // (#1156) renders identically.
@@ -1170,9 +1164,9 @@ program
               printIndexResult(clack, result, projectPath);
               await recordIndexTelemetry(cg, result);
 
-              // Offer to opt in ignored child repos rather than silently
-              // returning an empty graph at a Git super-repo (#1156).
-              const finalResult = result.nodesCreated === 0
+              // The zero-node hint is only meaningful on a fresh rebuild;
+              // a compatible in-place run can have zero net new nodes.
+              const finalResult = !options.reuse && result.nodesCreated === 0
                 ? (await offerIndexIgnoredRepos(clack, projectPath, renderIndex, { interactive: true })) ?? result
                 : result;
               if (!finalResult.success) {
