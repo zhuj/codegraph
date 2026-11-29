@@ -15,7 +15,7 @@
     "smoke:render": "npm run vendor && node scripts/render-check.mjs"
   },
   "devDependencies": {
-    "chart.js": "^4.4.0",
+    "chart.js": "^4.6.1",
     "typescript": "^5.0.0",
     "wrangler": "^4.36.0"
   }
