@@ -544,6 +544,7 @@ codegraph init [path]             # Initialize a project + build its graph (one 
 codegraph config list             # View workspace settings (use --help for edit commands)
 codegraph uninit [path]           # Remove CodeGraph from a project (--force to skip prompt)
 codegraph index [path]            # Rebuild at the workspace root, or enroll the current subdirectory when called without a path
+codegraph index --reuse [path]    # Scan the existing workspace and reuse compatible file results
 codegraph index --resume [path]   # Recover a compatible interrupted index without discarding committed work
 codegraph sync [path]             # Incremental update
 codegraph sync --verify-content [path]  # Check contents even when file metadata matches
@@ -573,9 +574,16 @@ files with unchanged metadata. Use `codegraph sync --verify-content` (or
 or restore, or when you cannot trust filesystem notifications. Verification
 reads more files and still honors scan scope and source size limits.
 
-Use `codegraph index --resume` for a compatible interrupted build, or
-`codegraph index` to rebuild from scratch. SDK callers that already have an open
-graph can use `cg.indexAll()` to reindex in place and reuse compatible results.
+Use `codegraph index --reuse` to scan an initialized workspace without replacing
+its database. CodeGraph checks file contents, reuses compatible unchanged results,
+and reparses changed files. If extraction settings or the engine version no longer
+match, it re-extracts in place. Graph-wide linking can still run. Without a path,
+`--reuse` targets the nearest workspace even from a subdirectory; an explicit path
+must name the workspace itself.
+
+Use `codegraph index --resume` for a compatible interrupted build or plain
+`codegraph index` at the workspace root to rebuild from scratch. SDK callers
+with an open graph can use `cg.indexAll()` for the in-place behavior.
 
 ### Run the compiled CLI with Bun
 

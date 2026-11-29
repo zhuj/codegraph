@@ -202,7 +202,8 @@ type SyncMode = 'sync' | 'resume' | {
   readonly registration: WorkspaceRegistrationRequest;
   readonly onPrepared: (added: boolean) => void;
 };
-type IndexWriterMode = 'ordinary' | 'registration' | 'recreated';
+type IndexWriterMode = 'ordinary' | 'registration' | 'locked';
+type LockedIndexAction<T> = (graph: CodeGraph, index: (options?: IndexOptions) => Promise<IndexResult>) => Promise<T>;
 
 /** A JSON list of names from metadata, or null when absent or unreadable. */
 function parseNameList(value: string | null): string[] | null {
@@ -641,7 +642,7 @@ export class CodeGraph {
   static async recreate(projectRoot: string): Promise<CodeGraph> {
     await initGrammars();
     const resolvedRoot = path.resolve(projectRoot);
-    const lock = CodeGraph.acquireRecreationLock(resolvedRoot);
+    const lock = CodeGraph.acquireIndexLock(resolvedRoot);
     try {
       return CodeGraph.recreateLocked(resolvedRoot);
     } finally {
@@ -650,20 +651,38 @@ export class CodeGraph {
   }
 
   /** Rebuild and use the fresh index without releasing the writer lock between phases. */
-  static async withRecreatedIndex<T>(
+  static withRecreatedIndex<T>(projectRoot: string, use: LockedIndexAction<T>): Promise<T> {
+    return CodeGraph.withLockedIndex(projectRoot, 'recreate', use);
+  }
+
+  /** Reindex the existing database, including any open-time recovery, under the writer lock. */
+  static withInPlaceIndex<T>(projectRoot: string, use: LockedIndexAction<T>): Promise<T> {
+    return CodeGraph.withLockedIndex(projectRoot, 'in-place', use);
+  }
+
+  private static async withLockedIndex<T>(
     projectRoot: string,
-    use: (graph: CodeGraph, index: (options?: IndexOptions) => Promise<IndexResult>) => Promise<T>
+    mode: 'recreate' | 'in-place',
+    use: LockedIndexAction<T>
   ): Promise<T> {
     await initGrammars();
     const resolvedRoot = path.resolve(projectRoot);
-    const lock = CodeGraph.acquireRecreationLock(resolvedRoot);
+    const lock = CodeGraph.acquireIndexLock(resolvedRoot);
     try {
-      const graph = CodeGraph.recreateLocked(resolvedRoot);
+      const graph = mode === 'recreate'
+        ? CodeGraph.recreateLocked(resolvedRoot)
+        : CodeGraph.openSyncWithMode(resolvedRoot, { deferIndexRecovery: true }, true);
       let active = true;
       const pending = new Set<Promise<IndexResult>>();
       const index = (options: IndexOptions = {}): Promise<IndexResult> => {
-        if (!active) return Promise.reject(new Error('The recreated index is outside its writer lock scope.'));
-        const work = graph.indexAllWithMode(options, 'recreated');
+        if (!active) return Promise.reject(new Error('The index is outside its writer lock scope.'));
+        const work = (async () => {
+          if (graph.hasPendingIndexRecovery()) {
+            options.onProgress?.({ phase: 'rebuilding-indexes', current: 0, total: 0 });
+            await graph.recoverIndexes();
+          }
+          return graph.indexAllWithMode(options, 'locked');
+        })();
         pending.add(work);
         void work.then(() => pending.delete(work), () => pending.delete(work));
         return work;
@@ -682,14 +701,14 @@ export class CodeGraph {
     }
   }
 
-  private static acquireRecreationLock(resolvedRoot: string): FileLock {
+  private static acquireIndexLock(resolvedRoot: string): FileLock {
     const dataDir = getCodeGraphDir(resolvedRoot);
     if (!fs.statSync(dataDir, { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error(`CodeGraph not initialized in ${resolvedRoot}. Run init() first.`);
     }
     const lock = new FileLock(path.join(dataDir, 'codegraph.lock'));
     try { lock.acquire(); } catch (error) {
-      throw new LockUnavailableError(`Could not acquire the workspace writer lock for rebuild. ${error instanceof Error ? error.message : String(error)}`);
+      throw new LockUnavailableError(`Could not acquire the workspace writer lock. ${error instanceof Error ? error.message : String(error)}`);
     }
     return lock;
   }
