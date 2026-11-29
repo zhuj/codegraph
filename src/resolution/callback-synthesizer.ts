@@ -5583,7 +5583,7 @@ function synthPassCostHint(name: string): number {
   return SYNTH_PASS_COST_HINT[name] ?? 0;
 }
 
-/** Fixed non-registry steps: goMethodContains, goImplements, dedupe-merge, insertMergedEdges. */
+/** Fixed non-registry steps: Go containment, Go implements, merge, and persistence. */
 const FIXED_SYNTH_STEPS = 4;
 export const SYNTH_PROGRESS_STEPS = SYNTH_PASSES.length + FIXED_SYNTH_STEPS;
 
@@ -5648,18 +5648,25 @@ export async function synthesizeCallbackEdges(
   emit(0);
 
   // Per-pass wall-clock timing to stderr, opt-in via CODEGRAPH_SYNTH_TIMINGS
-  // (=1: passes over 250ms; =all: every pass). This is the diagnostic that
+  // (=1: passes over 250ms; =all: every pass; stage totals in both modes). This diagnostic
   // located both the #1091/#1122 watchdog stalls and the #1212 OOM — keep it.
-  const markT = { t: Date.now() };
-  const __mark = (label: string): void => {
-    const now = Date.now();
-    const dt = now - markT.t;
-    markT.t = now;
-    if (process.env.CODEGRAPH_SYNTH_TIMINGS && (dt > 250 || process.env.CODEGRAPH_SYNTH_TIMINGS === 'all')) {
+  const timings = process.env.CODEGRAPH_SYNTH_TIMINGS;
+  const startTiming = (): number => timings ? Date.now() : 0;
+  const logTiming = (label: string, dt: number, summary = false): void => {
+    if (timings && (summary || dt > 250 || timings === 'all')) {
       console.error(`[synth-timing] ${label}: ${dt}ms`);
     }
+  };
+  const logStage = (label: string, start: number): void => {
+    logTiming(label, startTiming() - start, true);
+  };
+  const markPass = (label: string, dt: number, summary = false): void => {
+    logTiming(label, dt, summary);
     passesDone++;
     emit(passesDone);
+  };
+  const __mark = (label: string, start: number, summary = false): void => {
+    markPass(label, startTiming() - start, summary);
   };
 
   // Language gating: one indexed DISTINCT over the files table lets a pass
@@ -5684,25 +5691,29 @@ export async function synthesizeCallbackEdges(
     if (bp) await bp;
   };
 
+  const tGoMethod = startTiming();
   const goMethodContains = has('go') ? await goCrossFileMethodContainsEdges(queries, yieldToLoop) : NONE;
   for (let i = 0; i < goMethodContains.length; i += 2000) {
     queries.insertEdges(goMethodContains.slice(i, i + 2000));
     await yieldToLoop();
     await foldIfOver();
   }
-  await yieldToLoop(); __mark('goMethodContains');
+  await yieldToLoop();
+  __mark('goMethodContains', tGoMethod);
 
   // Go implicit `implements` edges must be synthesized AND persisted next: the
   // interface-dispatch bridge below reads `implements` edges from the DB, and
   // Go has none statically. (Other languages already have static implements
   // edges from extraction, so they don't need this pre-pass.)
+  const tGoImpl = startTiming();
   const goImpl = has('go') ? await goImplementsEdges(queries, ctx, yieldToLoop) : NONE;
   for (let i = 0; i < goImpl.length; i += 2000) {
     queries.insertEdges(goImpl.slice(i, i + 2000));
     await yieldToLoop();
     await foldIfOver();
   }
-  await yieldToLoop(); __mark('goImplements');
+  await yieldToLoop();
+  __mark('goImplements', tGoImpl);
 
   // Run the independent passes (see SYNTH_PASSES). Their results are merged in
   // REGISTRY ORDER below regardless of execution order, and none of their edges
@@ -5713,20 +5724,13 @@ export async function synthesizeCallbackEdges(
   // the worker; a pass that fails on a worker falls back to running on the main
   // thread, so a worker crash isolates to a retry instead of failing synthesis.
   const passEdges: Edge[][] = new Array<Edge[]>(SYNTH_PASSES.length).fill(NONE);
-  const markPass = (label: string, dt: number): void => {
-    if (process.env.CODEGRAPH_SYNTH_TIMINGS && (dt > 250 || process.env.CODEGRAPH_SYNTH_TIMINGS === 'all')) {
-      console.error(`[synth-timing] ${label}: ${dt}ms`);
-    }
-    passesDone++;
-    emit(passesDone);
-  };
   const runPassOnMain = async (i: number): Promise<void> => {
     const pass = SYNTH_PASSES[i]!;
-    const t0 = Date.now();
+    const t0 = startTiming();
     reportCurrentDirectory('.');
     passEdges[i] = await pass.run(queries, ctx, yieldToLoop, subProgress, pool ? undefined : registryInputs);
     await yieldToLoop();
-    markPass(pass.name, Date.now() - t0);
+    markPass(pass.name, startTiming() - t0);
   };
 
   const gatedIn: number[] = [];
@@ -5752,6 +5756,7 @@ export async function synthesizeCallbackEdges(
   // own: a page given its default export, or a barrel rewired, redraws it. So
   // does every file a tag imported from the project is read through.
   const collectInputs = async (): Promise<string[]> => {
+    const tInputs = startTiming();
     const found = new Set<string>();
     const tagModules = new Map<string, Set<string>>();
     for (const file of ctx.getAllFiles()) {
@@ -5765,10 +5770,13 @@ export async function synthesizeCallbackEdges(
       }
       await yieldToLoop();
     }
-    return [...found];
+    const inputs = [...found];
+    logStage('collect-inputs', tInputs);
+    return inputs;
   };
   let inputs: string[] | null = null;
 
+  const tPasses = startTiming();
   if (pool && gatedIn.length > 1) {
     const runPooled = async (i: number): Promise<void> => {
       const pass = SYNTH_PASSES[i]!;
@@ -5804,22 +5812,27 @@ export async function synthesizeCallbackEdges(
       for (let i = queue.shift(); i !== undefined; i = queue.shift()) await runPooled(i);
     };
     const fanOut = Promise.all(Array.from({ length: lanes }, lane));
+    // Measure worker completion, not the later join: the pass stage overlaps
+    // input collection and deferred-index work, so these times are not additive.
+    const passes = timings ? fanOut.then(() => logStage('pass-stage', tPasses)) : fanOut;
     // Observed now, awaited below: a rejection while the scan runs must not
     // surface as an unhandled one.
-    fanOut.catch(() => undefined);
+    passes.catch(() => undefined);
     whilePoolBusy?.();
     inputs = await collectInputs();
-    await fanOut;
+    await passes;
   } else {
     for (const i of gatedIn) {
       await runPassOnMain(i);
     }
+    logStage('pass-stage', tPasses);
   }
   // The passes are done. In a long-lived process (the MCP server, `watch`),
   // line caches would otherwise keep source text until the next synthesis;
   // a pool worker's go with the worker.
   releaseLineCaches(ctx);
 
+  const tMerge = startTiming();
   // A Jest or Vitest manual mock answers only for test code (#2455): whatever
   // pass paired them, production code never links into a `__mocks__/` file.
   const mockNodes = manualMockNodeIds(ctx);
@@ -5843,16 +5856,20 @@ export async function synthesizeCallbackEdges(
     }
     passEdges[i] = NONE; // release duplicate-heavy pass buffers before insertion
   }
-  __mark('dedupe-merge');
+  __mark('dedupe-merge', tMerge, true);
   // Chunked insert with yields: on the Linux kernel the merged synthesized
   // edge set is ~275k rows, and one transaction for all of them was a 20s
   // unyielded main-thread span (#1212 follow-up) — the last one in the tail.
+  const tInsert = startTiming();
   for (let i = 0; i < merged.length; i += 2000) {
     queries.insertEdges(merged.slice(i, i + 2000));
     await yieldToLoop();
     await foldIfOver();
   }
-  queries.replaceSynthesisInputs(inputs ?? await collectInputs());
-  __mark('insertMergedEdges');
+  logStage('insertMergedEdges', tInsert);
+  inputs ??= await collectInputs();
+  const tReplaceInputs = startTiming();
+  queries.replaceSynthesisInputs(inputs);
+  __mark('replace-synthesis-inputs', tReplaceInputs, true);
   return merged.length + goImpl.length + goMethodContains.length;
 }

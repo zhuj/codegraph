@@ -3196,25 +3196,28 @@ export class ReferenceResolver {
     // independent passes across its read-only workers — that's why its destroy
     // lives in the finally below, after synthesis, not at the end of the batch
     // loop. See docs/design/callback-edge-synthesis.md.
-    const tSynth = Date.now();
-    try {
-      if (synthesize) aggregateStats.byMethod['callback-synthesis'] = await synthesizeCallbackEdges(
-        this.queries,
-        this.context,
-        onSynthesisProgress,
-        pool,
-        parallel?.backpressure,
-        buildDeferredIndexes,
-        // Cache only registry syntax, keyed by exact source text. Re-running
-        // graph resolution is still necessary: unrelated files can replace a
-        // target, even when the dispatcher text is unchanged.
-        pool ? undefined : (this.registryInputs ??= new RegistryInputCache())
-      );
-    } catch {
-      // synthesis is additive and optional; ignore failures
+    if (synthesize) {
+      const tSynth = process.env.CODEGRAPH_SYNTH_TIMINGS ? Date.now() : undefined;
+      try {
+        aggregateStats.byMethod['callback-synthesis'] = await synthesizeCallbackEdges(
+          this.queries,
+          this.context,
+          onSynthesisProgress,
+          pool,
+          parallel?.backpressure,
+          buildDeferredIndexes,
+          // Cache only registry syntax, keyed by exact source text. Re-running
+          // graph resolution is still necessary: unrelated files can replace a
+          // target, even when the dispatcher text is unchanged.
+          pool ? undefined : (this.registryInputs ??= new RegistryInputCache())
+        );
+      } catch {
+        // synthesis is additive and optional; ignore failures
+      } finally {
+        if (tSynth !== undefined) console.error(`[phase-timing] callback-synthesis: ${Date.now() - tSynth}ms`);
+      }
     }
     buildDeferredIndexes();
-    if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] callback-synthesis: ${Date.now() - tSynth}ms`);
     } finally {
       if (pool) await pool.destroy().catch(() => undefined);
     }
@@ -3286,17 +3289,24 @@ export class ReferenceResolver {
     backpressure?: () => Promise<void> | null,
     options?: { reuseRegistryInputs: boolean }
   ): Promise<number> {
+    const tSynth = process.env.CODEGRAPH_SYNTH_TIMINGS ? Date.now() : undefined;
     this.clearCaches();
     const stage = new SynthesisStage(dbPath);
     try {
       const fresh = new ReferenceResolver(this.projectRoot, stage.queries);
       const inputs = options?.reuseRegistryInputs ? (this.registryInputs ??= new RegistryInputCache()) : undefined;
       const count = await synthesizeCallbackEdges(stage.queries, fresh.context, onProgress, null, backpressure, undefined, inputs);
-      await stage.publish(backpressure);
+      const tPublish = tSynth === undefined ? undefined : Date.now();
+      try {
+        await stage.publish(backpressure);
+      } finally {
+        if (tPublish !== undefined) console.error(`[phase-timing] callback-synthesis-publish: ${Date.now() - tPublish}ms`);
+      }
       return count;
     } finally {
       stage.close();
       this.clearCaches();
+      if (tSynth !== undefined) console.error(`[phase-timing] callback-synthesis: ${Date.now() - tSynth}ms`);
     }
   }
 
