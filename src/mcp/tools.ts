@@ -2532,8 +2532,8 @@ export class ToolHandler {
     if (!this.cg) return visible;
 
     try {
-      const stats = this.cg.getStats();
-      const budget = getExploreBudget(stats.fileCount);
+      const { fileCount } = this.cg.getIndexInventory();
+      const budget = getExploreBudget(fileCount);
 
       // Tiny-repo tool gating: on projects under TINY_REPO_FILE_THRESHOLD
       // files, only expose the core trio (search, node, explore) — one
@@ -2567,7 +2567,7 @@ export class ToolHandler {
       // The gate trims only the default surface. An explicit
       // CODEGRAPH_MCP_TOOLS allowlist is the operator's choice and wins on
       // any repo size, so every tool it names stays listed (#3462).
-      if (!toolAllowlist() && stats.fileCount < TINY_REPO_FILE_THRESHOLD) {
+      if (!toolAllowlist() && fileCount < TINY_REPO_FILE_THRESHOLD) {
         visible = visible.filter(t => TINY_REPO_CORE_TOOLS.has(t.name));
       }
 
@@ -2575,7 +2575,7 @@ export class ToolHandler {
         if (tool.name === 'codegraph_explore') {
           return {
             ...tool,
-            description: `${tool.description} Exploration guidance — advisory only, NOT a quota: ~${budget} focused calls usually cover this project (${stats.fileCount.toLocaleString()} files indexed), and extra calls are never rejected or rate-limited.`,
+            description: `${tool.description} Exploration guidance — advisory only, NOT a quota: ~${budget} focused calls usually cover this project (${fileCount.toLocaleString()} files indexed), and extra calls are never rejected or rate-limited.`,
           };
         }
         return tool;
@@ -4605,31 +4605,32 @@ export class ToolHandler {
     }
   }
 
-  private async handleExplore(args: Record<string, unknown>, namedSizing = true): Promise<ToolResult> {
+  private async handleExplore(
+    args: Record<string, unknown>,
+    fallback?: {
+      graph: CodeGraph;
+      inventory: ReturnType<CodeGraph['getIndexInventory']> | undefined;
+      advisoryFileCount?: number | null;
+    },
+  ): Promise<ToolResult> {
     const rawQuery = this.validateString(args.query, 'query');
     if (typeof rawQuery !== 'string') return rawQuery;
     // One normalization point so the flow-builder, relevance search, and
     // ranking all see the same canonical spelling (Erlang `mod:fn/arity`).
     const query = normalizeQuerySpelling(rawQuery);
 
-    const cg = this.getCodeGraph(args.projectPath as string | undefined);
+    const cg = fallback?.graph ?? this.getCodeGraph(args.projectPath as string | undefined);
     const projectRoot = cg.getProjectRoot();
 
-    // Resolve adaptive output budget from project size. Falls back to the
-    // largest-tier defaults if stats aren't available, which preserves
-    // pre-#185 behavior for callers that hit the rare stats failure.
-    let budget: ExploreOutputBudget;
-    let indexedFileCount = -1;
-    let indexedNodeCount = -1;
-    try {
-      const stats = cg.getStats();
-      indexedFileCount = stats.fileCount;
-      indexedNodeCount = stats.nodeCount;
-      budget = getExploreOutputBudget(indexedFileCount);
-    } catch {
-      budget = getExploreOutputBudget(Infinity);
+    // Both render passes in one request use the same inventory and budget tier.
+    const plan = fallback ?? { graph: cg, inventory: undefined };
+    if (!fallback) {
+      try { plan.inventory = cg.getIndexInventory(); }
+      catch { /* the largest tier preserves the answer when inventory is unavailable */ }
     }
-    budget = cappedExploreBudget(budget, process.env.CODEGRAPH_EXPLORE_MAX_CHARS);
+    const indexedFileCount = plan.inventory?.fileCount ?? -1;
+    const hasIndexedNodes = plan.inventory?.hasNodes ?? true;
+    let budget = cappedExploreBudget(getExploreOutputBudget(plan.inventory?.fileCount ?? Infinity), process.env.CODEGRAPH_EXPLORE_MAX_CHARS);
     let maxFiles = clamp((args.maxFiles as number) || budget.defaultMaxFiles, 1, 20);
 
     // File paths named in the query become PINNED files: guaranteed admission,
@@ -4701,7 +4702,7 @@ export class ToolHandler {
     let anchors: NamedSymbolAnchors | null = null;
     if (
       pinnedFiles.length === 0 && unresolvedPathSpans.length === 0 && lineAnchors.length === 0
-      && namedSizing && process.env.CODEGRAPH_EXPLORE_NAMED_SIZING !== '0'
+      && !fallback && process.env.CODEGRAPH_EXPLORE_NAMED_SIZING !== '0'
     ) {
       try {
         anchors = namedSymbolAnchors(cg, matchQuery);
@@ -4886,7 +4887,7 @@ export class ToolHandler {
         ? ` (no indexed file uniquely matches ${unresolvedPathSpans.map((s) => `\`${s}\``).join(', ')})`
         : '';
       let explanation = '\n\nExplore matches symbol/file names and indexed code words lexically, not by meaning.';
-      if (indexedNodeCount === 0) {
+      if (!hasIndexedNodes) {
         explanation += '\nThis project has nothing indexed.';
       } else {
         const miss = cg.getExploreMissDiagnostics(matchQuery);
@@ -8247,12 +8248,14 @@ export class ToolHandler {
     // rate-limits extra explore calls, and the note says so explicitly.
     let budgetBlock: string[] = [];
     if (budget.includeBudgetNote) {
-      try {
-        const stats = cg.getStats();
-        const callBudget = getExploreBudget(stats.fileCount);
-        budgetBlock = ['', `> **Exploration guidance — advisory only, NOT a quota: this project (~${stats.fileCount.toLocaleString()} files indexed) is usually covered in ≈${callBudget} focused explore calls, and extra calls are never rejected or rate-limited.** If the response above does not fully cover your question, run another codegraph_explore on the uncovered symbols — it is cheaper and more complete than Read. Only stop exploring when the response actually covers the flow you asked about.`];
-      } catch {
-        // Stats unavailable — skip budget note
+      if (plan.advisoryFileCount === undefined) {
+        try { plan.advisoryFileCount = plan.inventory?.fileCount ?? cg.getIndexInventory().fileCount; }
+        catch { plan.advisoryFileCount = null; }
+      }
+      const fileCount = plan.advisoryFileCount;
+      if (fileCount !== null) {
+        const callBudget = getExploreBudget(fileCount);
+        budgetBlock = ['', `> **Exploration guidance — advisory only, NOT a quota: this project (~${fileCount.toLocaleString()} files indexed) is usually covered in ≈${callBudget} focused explore calls, and extra calls are never rejected or rate-limited.** If the response above does not fully cover your question, run another codegraph_explore on the uncovered symbols — it is cheaper and more complete than Read. Only stop exploring when the response actually covers the flow you asked about.`];
       }
     }
 
@@ -8404,7 +8407,7 @@ export class ToolHandler {
       const held = [...heldByFile].map(([path, ranges]) => ({ path, ranges }));
       const mine = namedSymbolsShown(shownDefs, [...emittedFiles, ...held]);
       if (mine.size < new Set(shownDefs.map((def) => def.name)).size) {
-        const general = await this.handleExplore(args, false);
+        const general = await this.handleExplore(args, plan);
         const theirs = namedSymbolsShown(shownDefs, [...(general[EXPLORE_EMISSION_KEY]?.files ?? []), ...held]);
         const generalShowsMore = [...theirs].some((name) => !mine.has(name));
         if (generalShowsMore) return general;

@@ -193,6 +193,19 @@ describe('codegraph_explore output respects the adaptive budget', () => {
     expect(text.length).toBeLessThan(smallBudget.maxOutputChars + 500);
   });
 
+  it('does not compute whole-graph statistics to list tools or explore a symbol', async () => {
+    const stats = vi.spyOn(cg, 'getStats');
+    try {
+      expect(handler.getTools().map(tool => tool.name)).toContain('codegraph_explore');
+      const result = await handler.execute('codegraph_explore', { query: 'Session' });
+      expect(result.isError).not.toBe(true);
+      expect(result.content[0]?.text).toContain('class Session');
+      expect(stats).not.toHaveBeenCalled();
+    } finally {
+      stats.mockRestore();
+    }
+  });
+
   it('omits the meta-text gated off for small projects', async () => {
     const result = await handler.execute('codegraph_explore', { query: 'Session method helper' });
     const text = result.content?.[0]?.text ?? '';
@@ -210,12 +223,14 @@ describe('codegraph_explore output respects the adaptive budget', () => {
     // WORDING is what this test pins. Regression guard: quota phrasing
     // ("remaining calls" / "Synthesize once") must never come back — agents
     // read it as a hard cap, stop exploring early, and fall back to grep+Read.
-    const spy = vi.spyOn(cg, 'getStats').mockReturnValue({ fileCount: 1000 } as ReturnType<CodeGraph['getStats']>);
+    const spy = vi.spyOn(cg, 'getIndexInventory').mockReturnValue({ fileCount: 1000, hasNodes: true });
     try {
       const result = await handler.execute('codegraph_explore', { query: 'Session method helper' });
       const text = result.content?.[0]?.text ?? '';
       expect(text).toContain('advisory only, NOT a quota');
       expect(text).toContain('extra calls are never rejected or rate-limited');
+      expect(text).toContain('run another codegraph_explore on the uncovered symbols');
+      expect(spy).toHaveBeenCalledTimes(1);
       // The completeness note is on here, so the small tier's check for its
       // absence above still names text the note has.
       expect(text).toContain('is included above');
@@ -223,6 +238,31 @@ describe('codegraph_explore output respects the adaptive budget', () => {
       expect(text).not.toContain('Synthesize once');
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it.each([true, false])('retries inventory once for guidance (retry succeeds: %s)', async (recovers) => {
+    const fail = (): never => { throw new Error('inventory read failed'); };
+    const inventory = vi.spyOn(cg, 'getIndexInventory').mockImplementation(fail);
+    const stats = vi.spyOn(cg, 'getStats');
+    if (recovers) {
+      inventory.mockReturnValue({ fileCount: 1000, hasNodes: true }).mockImplementationOnce(fail);
+    }
+    try {
+      const result = await handler.execute('codegraph_explore', { query: 'src/session.ts method0 helper0', maxFiles: 1 });
+      expect(result.isError).not.toBe(true);
+      const text = result.content[0]?.text ?? '';
+      expect(text).toContain('class Session');
+      if (recovers) {
+        expect(text).toContain('run another codegraph_explore on the uncovered symbols');
+      } else {
+        expect(text).not.toContain('advisory only, NOT a quota');
+      }
+      expect(inventory).toHaveBeenCalledTimes(2);
+      expect(stats).not.toHaveBeenCalled();
+    } finally {
+      inventory.mockRestore();
+      stats.mockRestore();
     }
   });
 
