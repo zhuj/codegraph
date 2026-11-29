@@ -175,6 +175,7 @@ export interface SyncOptions extends IndexOptions {
 const PYTHON_ROOTS_METADATA_KEY = 'python_root_fingerprint';
 /** project_metadata key for the PHP web roots the index placed `$_SERVER['DOCUMENT_ROOT']` includes under (#3298, see sync). */
 const PHP_WEB_ROOTS_METADATA_KEY = 'php_web_roots';
+const PHP_WEB_ROOTS_PENDING = 'pending';
 /** Metadata key: the digest of the workspace packages and path dependencies the index was resolved by. */
 const WORKSPACE_METADATA_KEY = 'js_workspace_fingerprint';
 /** Metadata key: where the walk that read those packages found their manifests (see ManifestStamp); '' for none. */
@@ -203,7 +204,8 @@ type SyncMode = 'sync' | 'resume' | {
   readonly registration: WorkspaceRegistrationRequest;
   readonly onPrepared: (added: boolean) => void;
 };
-type IndexWriterMode = 'ordinary' | 'registration' | 'recreated';
+type IndexWriterMode = 'ordinary' | 'registration' | 'locked';
+type LockedIndexAction<T> = (graph: CodeGraph, index: (options?: IndexOptions) => Promise<IndexResult>) => Promise<T>;
 
 /** A JSON list of names from metadata, or null when absent or unreadable. */
 function parseNameList(value: string | null): string[] | null {
@@ -642,7 +644,7 @@ export class CodeGraph {
   static async recreate(projectRoot: string): Promise<CodeGraph> {
     await initGrammars();
     const resolvedRoot = path.resolve(projectRoot);
-    const lock = CodeGraph.acquireRecreationLock(resolvedRoot);
+    const lock = CodeGraph.acquireIndexLock(resolvedRoot);
     try {
       return CodeGraph.recreateLocked(resolvedRoot);
     } finally {
@@ -651,20 +653,38 @@ export class CodeGraph {
   }
 
   /** Rebuild and use the fresh index without releasing the writer lock between phases. */
-  static async withRecreatedIndex<T>(
+  static withRecreatedIndex<T>(projectRoot: string, use: LockedIndexAction<T>): Promise<T> {
+    return CodeGraph.withLockedIndex(projectRoot, 'recreate', use);
+  }
+
+  /** Reindex the existing database, including any open-time recovery, under the writer lock. */
+  static withInPlaceIndex<T>(projectRoot: string, use: LockedIndexAction<T>): Promise<T> {
+    return CodeGraph.withLockedIndex(projectRoot, 'in-place', use);
+  }
+
+  private static async withLockedIndex<T>(
     projectRoot: string,
-    use: (graph: CodeGraph, index: (options?: IndexOptions) => Promise<IndexResult>) => Promise<T>
+    mode: 'recreate' | 'in-place',
+    use: LockedIndexAction<T>
   ): Promise<T> {
     await initGrammars();
     const resolvedRoot = path.resolve(projectRoot);
-    const lock = CodeGraph.acquireRecreationLock(resolvedRoot);
+    const lock = CodeGraph.acquireIndexLock(resolvedRoot);
     try {
-      const graph = CodeGraph.recreateLocked(resolvedRoot);
+      const graph = mode === 'recreate'
+        ? CodeGraph.recreateLocked(resolvedRoot)
+        : CodeGraph.openSyncWithMode(resolvedRoot, { deferIndexRecovery: true }, true);
       let active = true;
       const pending = new Set<Promise<IndexResult>>();
       const index = (options: IndexOptions = {}): Promise<IndexResult> => {
-        if (!active) return Promise.reject(new Error('The recreated index is outside its writer lock scope.'));
-        const work = graph.indexAllWithMode(options, 'recreated');
+        if (!active) return Promise.reject(new Error('The index is outside its writer lock scope.'));
+        const work = (async () => {
+          if (graph.hasPendingIndexRecovery()) {
+            options.onProgress?.({ phase: 'rebuilding-indexes', current: 0, total: 0 });
+            await graph.recoverIndexes();
+          }
+          return graph.indexAllWithMode(options, 'locked');
+        })();
         pending.add(work);
         void work.then(() => pending.delete(work), () => pending.delete(work));
         return work;
@@ -683,14 +703,14 @@ export class CodeGraph {
     }
   }
 
-  private static acquireRecreationLock(resolvedRoot: string): FileLock {
+  private static acquireIndexLock(resolvedRoot: string): FileLock {
     const dataDir = getCodeGraphDir(resolvedRoot);
     if (!fs.statSync(dataDir, { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error(`CodeGraph not initialized in ${resolvedRoot}. Run init() first.`);
     }
     const lock = new FileLock(path.join(dataDir, 'codegraph.lock'));
     try { lock.acquire(); } catch (error) {
-      throw new LockUnavailableError(`Could not acquire the workspace writer lock for rebuild. ${error instanceof Error ? error.message : String(error)}`);
+      throw new LockUnavailableError(`Could not acquire the workspace writer lock. ${error instanceof Error ? error.message : String(error)}`);
     }
     return lock;
   }
@@ -984,6 +1004,10 @@ export class CodeGraph {
           if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] resolver-reinit: ${Date.now() - tReinit}ms`);
         }
 
+        const phpTransition = result.success
+          ? this.beginPhpWebRootTransition(!bulkFts && reusableInputs !== null)
+          : undefined;
+
         // Resolve references to create call/import/extends edges
         if (result.success && result.filesIndexed > 0) {
           // Get count without loading all refs into memory
@@ -1117,7 +1141,7 @@ export class CodeGraph {
         // real full index — a sync touches a subset, so it must NOT advance the
         // extraction stamp (the bulk would still be stale). See extraction-version.ts.
         if (result.success) this.stampPythonRootFingerprint();
-        if (result.success) this.stampPhpWebRoots();
+        if (phpTransition) this.stampPhpWebRoots(phpTransition.snapshot);
         if (result.success) this.stampWorkspaceFingerprint();
         if (result.success) this.stampWorkspaceManifests(this.orchestrator.takeManifestEvidence());
         if (result.success) this.stampModuleConfigSnapshot();
@@ -1179,6 +1203,7 @@ export class CodeGraph {
         result.durationMs = Date.now() - startedAt;
         return result;
       } finally {
+        this.builtResolver?.unpinPhpWebRoot();
         // Restore the auto-checkpoint interval AFTER the fold-up above so the
         // next ordinary write doesn't inherit a giant inline checkpoint. On
         // the error path the WAL may still be large; correctness is unchanged
@@ -1246,11 +1271,30 @@ export class CodeGraph {
     } catch { /* metadata is advisory */ }
   }
 
-  /** Record the PHP web roots the index placed `$_SERVER['DOCUMENT_ROOT']` includes under (#3298), for a later sync to compare against. */
-  private stampPhpWebRoots(snapshot = this.resolver.getPhpWebRootSnapshot()): void {
+  /** Keep a PHP root change retryable until resolution under the sampled roots finishes. */
+  private beginPhpWebRootTransition(retainEdges: boolean): { snapshot: string; reopened: boolean } | undefined {
+    this.resolver.pinPhpWebRoot();
+    const snapshot = this.resolver.getPhpWebRootSnapshot();
+    const before = this.queries.getMetadata(PHP_WEB_ROOTS_METADATA_KEY);
+    if (before === snapshot) return undefined;
+    // A resolution write may commit before the next callback throws. Record
+    // that the old snapshot no longer proves the graph is current BEFORE any
+    // such write, and let a failure to persist the marker stop resolution.
+    if (before !== PHP_WEB_ROOTS_PENDING) this.queries.setMetadata(PHP_WEB_ROOTS_METADATA_KEY, PHP_WEB_ROOTS_PENDING);
+    const reopened = before === PHP_WEB_ROOTS_PENDING ||
+      (retainEdges && before !== null && this.resolver.phpWebRootsMoved(before, snapshot));
+    if (reopened) {
+      this.resolver.clearCaches();
+      this.orchestrator.resurrectResolutionEdgesForLanguage('php');
+    }
+    return { snapshot, reopened };
+  }
+
+  /** Record the roots the completed pass used, even if the config has since changed. */
+  private stampPhpWebRoots(snapshot: string): void {
     try {
       this.queries.setMetadata(PHP_WEB_ROOTS_METADATA_KEY, snapshot);
-    } catch { /* metadata is advisory */ }
+    } catch { /* the pending marker keeps the transition retryable */ }
   }
 
   /** Record the module-config files the index was resolved by, for a later sync to compare against (see sync). */
@@ -1615,6 +1659,15 @@ export class CodeGraph {
         // pre-removal graph.)
         if (recoveringIndex || result.filesAdded > 0 || result.filesModified > 0 || result.filesRemoved > 0) {
           this.resolver.runPostExtract();
+        }
+
+        // Inference reads the import nodes and file inventory extraction just
+        // stored, not the edges resolution is about to write. Guard the root
+        // change now; even the scoped pass can commit a PHP edge.
+        const phpTransition = this.beginPhpWebRootTransition(true);
+        if (phpTransition?.reopened) {
+          refreshSynthesis = true;
+          this.queries.setMetadata('synthesis_pending', '1');
         }
 
         // A route that appeared, went away or was renamed changes what a
@@ -2095,28 +2148,6 @@ export class CodeGraph {
           if (before !== now) this.stampPythonRootFingerprint(now);
         }
 
-        // PHP's web root, which an include of `$_SERVER['DOCUMENT_ROOT'] .
-        // '/x.php'` goes under when codegraph.json names none, is read from
-        // every such include in the project and the files their paths name
-        // (#3298). Files that come or go, or an include edited, can move it
-        // for a folder whose files this sync never touched: then re-open PHP's
-        // references for the sweep below, as a moved Python root set re-opens
-        // Python's. A folder that only appears or goes holds files this sync
-        // resolves anyway, and a `webRoot`'s own edits are the module-config
-        // snapshot's. An index stamped by an older engine has no snapshot:
-        // record one rather than re-resolving on upgrade.
-        {
-          const before = this.queries.getMetadata(PHP_WEB_ROOTS_METADATA_KEY);
-          const now = this.resolver.getPhpWebRootSnapshot();
-          if (before !== null && this.resolver.phpWebRootsMoved(before, now)) {
-            this.resolver.clearCaches();
-            this.orchestrator.resurrectResolutionEdgesForLanguage('php');
-            refreshSynthesis = true;
-            this.queries.setMetadata('synthesis_pending', '1');
-          }
-          if (before !== now) this.stampPhpWebRoots(now);
-        }
-
         // Orphan sweep (#1187). A resolution pass that dies mid-run — the #850
         // daemon liveness watchdog's SIGKILL (#1122), Ctrl-C, a crash — leaves
         // the refs it never reached in unresolved_refs, and the git-scoped fast
@@ -2265,6 +2296,7 @@ export class CodeGraph {
         // The config files this sync's resolution read join the snapshot, and
         // a changed one is recorded as it is now (#2977).
         this.stampModuleConfigSnapshotIfMoved();
+        if (phpTransition) this.stampPhpWebRoots(phpTransition.snapshot);
 
         // A failed source check leaves recovery retryable, not complete (#1556).
         // Old unstamped interruptions can still use ordinary sync, but it must
@@ -2298,6 +2330,7 @@ export class CodeGraph {
         result.durationMs = Date.now() - startedAt;
         return result;
       } finally {
+        this.builtResolver?.unpinPhpWebRoot();
         // Mirror indexAll's teardown: stop the valve, then restore the
         // auto-checkpoint interval (runMaintenance above already folded the
         // WAL on the success path; on the error path SQLite replays it on

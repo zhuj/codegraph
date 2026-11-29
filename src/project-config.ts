@@ -357,31 +357,31 @@ function extractInclude(parsed: object, file: string): string[] {
  * malformed file yields the zero-config default. One `stat` (and at most one
  * read/parse) while a single config file is in force, shared across every field.
  */
-function loadLegacyConfig(rootDir: string): ParsedConfig {
+function loadLegacyConfig(rootDir: string, fresh = false): ParsedConfig {
   const file = path.join(rootDir, PROJECT_CONFIG_FILENAME);
 
-  let mtimeMs: number;
-  try {
-    mtimeMs = fs.statSync(file).mtimeMs;
-  } catch {
+  let stat: fs.Stats | undefined;
+  try { stat = fs.statSync(file, { throwIfNoEntry: false }); } catch { /* unavailable */ }
+  if (!stat?.isFile()) {
     // No config file — drop any stale cache entry and return the default.
     cache.delete(rootDir);
     return EMPTY_CONFIG;
   }
 
+  const { mtimeMs } = stat;
   const entry = cache.get(rootDir);
-  if (entry && entry.mtimeMs === mtimeMs) return entry.config;
+  if (!fresh && entry && entry.mtimeMs === mtimeMs) return entry.config;
 
   const config = parseConfig(file);
   cache.set(rootDir, { mtimeMs, config });
   return config;
 }
 
-function loadParsedConfig(rootDir: string): ParsedConfig {
+function loadParsedConfig(rootDir: string, freshLegacy = false): ParsedConfig {
   // Load YAML first: a parse/validation failure must surface before falling
   // back to a broader legacy/default scope.
   const workspace = loadWorkspaceConfig(rootDir);
-  const legacy = loadLegacyConfig(rootDir);
+  const legacy = loadLegacyConfig(rootDir, freshLegacy);
   if (!workspace) {
     mergedCache.delete(rootDir);
     return legacy;
@@ -467,9 +467,10 @@ export function loadIncludePatterns(rootDir: string): string[] {
  * separators ('' for the root itself), or null when `codegraph.json` sets none
  * (the zero-config default, under which the folder is inferred from the
  * project's includes where they settle it; see resolution/php-web-root.ts).
+ * A resolution pass reads it fresh once so edits that preserve mtime count.
  */
-export function loadWebRoot(rootDir: string): string | null {
-  return loadParsedConfig(rootDir).webRoot;
+export function loadWebRoot(rootDir: string, fresh = false): string | null {
+  return loadParsedConfig(rootDir, fresh).webRoot;
 }
 
 /** Test/maintenance hook: forget cached config (e.g. after rewriting it in a test). */

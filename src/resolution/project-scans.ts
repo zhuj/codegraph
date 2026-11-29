@@ -21,6 +21,8 @@ import { adoptCppNamespaceScans, cppNamespaceScans, cppScannedFileCount, type Cp
 import type { ResolutionContext } from './types';
 
 export interface ProjectScans {
+  /** The pass's configured PHP root; null pins inference, undefined leaves it unset. */
+  configuredPhpWebRoot?: string | null;
   cpp?: {
     namespaces: CppNamespaceScans;
     includeTargets: Map<string, string | null>;

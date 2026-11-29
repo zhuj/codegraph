@@ -152,6 +152,177 @@ function phpIncludeTargets(graph: CodeGraph, file: string): string[] {
     .sort();
 }
 
+describe('an in-place reindex follows PHP web-root changes', () => {
+  it('retargets a PHP include when only the configured webRoot changes', async () => {
+    const root = tempRoot();
+    write(root, { ...PHP_SITE, 'codegraph.json': JSON.stringify({ webRoot: 'public' }) });
+    fs.utimesSync(path.join(root, 'codegraph.json'), 1, 1);
+    const original = await index(root);
+    expect(phpIncludeTargets(original, 'public/index.php')).toEqual(['public/config.php']);
+    const db = DatabaseConnection.open(getDatabasePath(root));
+    try {
+      // Prove the target changes without re-extracting the importer.
+      db.getDb().prepare('UPDATE files SET indexed_at = ? WHERE path = ?').run(1, 'public/index.php');
+    } finally {
+      db.close();
+    }
+
+    write(root, { 'codegraph.json': JSON.stringify({ webRoot: '.' }) });
+    await CodeGraph.withInPlaceIndex(root, async (graph, reindex) => {
+      const result = await reindex();
+
+      expect(result.success).toBe(true);
+      expect(phpIncludeTargets(graph, 'public/index.php')).toEqual(['config.php']);
+      expect(graph.getFiles().find((file) => file.path === 'public/index.php')?.indexedAt).toBe(1);
+    });
+  }, 120_000);
+
+  it('drops stale PHP include edges when a deletion removes the inferred web root', async () => {
+    const root = tempRoot();
+    write(root, {
+      'public/index.php': PHP_THREE_INCLUDES,
+      'public/lib/a.php': '<?php\nfunction a() {}\n',
+      'public/lib/b.php': '<?php\nfunction b() {}\n',
+      'public/lib/c.php': '<?php\nfunction c() {}\n',
+    });
+    const graph = await index(root);
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual(['public/lib/a.php', 'public/lib/b.php', 'public/lib/c.php']);
+
+    fs.rmSync(path.join(root, 'public/lib/c.php'));
+    const result = await graph.indexAll();
+
+    expect(result.success).toBe(true);
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual([]);
+  }, 120_000);
+});
+
+describe('PHP web-root snapshot consistency', () => {
+  it.each(['in-place reindex', 'sync from a legacy snapshot'] as const)('detects a same-stamp webRoot edit during %s', async (mode) => {
+    const root = tempRoot();
+    const config = path.join(root, 'codegraph.json');
+    const when = new Date(1_700_000_000_000);
+    write(root, {
+      ...PHP_SITE,
+      'htdocs/config.php': '<?php\nfunction htdocs_config() {}\n',
+      'codegraph.json': JSON.stringify({ webRoot: 'public' }),
+    });
+    fs.utimesSync(config, when, when);
+    const graph = await index(root);
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual(['public/config.php']);
+    const before = fs.statSync(config);
+
+    if (mode === 'sync from a legacy snapshot') {
+      const db = DatabaseConnection.open(getDatabasePath(root));
+      try {
+        db.getDb().prepare('UPDATE project_metadata SET value = ? WHERE key = ?').run('webRoot', 'php_web_roots');
+      } finally {
+        db.close();
+      }
+    }
+    write(root, { 'codegraph.json': JSON.stringify({ webRoot: 'htdocs' }) });
+    fs.utimesSync(config, when, when);
+    const after = fs.statSync(config);
+    expect([after.mtimeMs, after.size]).toEqual([before.mtimeMs, before.size]);
+
+    if (mode === 'in-place reindex') expect((await graph.indexAll()).success).toBe(true);
+    else await graph.sync();
+
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual(['htdocs/config.php']);
+  }, 120_000);
+
+  it('lets the next sync see a webRoot edit during index finalization', async () => {
+    const root = tempRoot();
+    write(root, { ...PHP_SITE, 'codegraph.json': JSON.stringify({ webRoot: 'public' }) });
+    const graph = await CodeGraph.init(root);
+    graphs.push(graph);
+    let edited = false;
+    const result = await graph.indexAll({ onProgress: ({ phase }) => {
+      if (phase !== 'finalizing' || edited) return;
+      edited = true;
+      write(root, { 'codegraph.json': JSON.stringify({ webRoot: '.' }) });
+    } });
+    expect(result.success).toBe(true);
+    expect(edited).toBe(true);
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual(['public/config.php']);
+
+    await graph.sync();
+
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual(['config.php']);
+  }, 120_000);
+});
+
+describe('PHP web-root interruption recovery', () => {
+  it.each(['sync', 'compatible reuse'] as const)('repairs a committed include after %s aborts before stamping the new root', async (mode) => {
+    const root = tempRoot();
+    write(root, {
+      ...PHP_SITE,
+      'htdocs/config.php': '<?php\nfunction htdocs_config() {}\n',
+      'codegraph.json': JSON.stringify({ webRoot: 'public' }),
+    });
+    const graph = await index(root);
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual(['public/config.php']);
+    const interrupted = new Error('interrupted before the web-root stamp');
+    const options = { onProgress: ({ phase }: { phase: string }) => {
+      if (phase === 'finalizing') throw interrupted;
+    } };
+
+    write(root, { 'codegraph.json': JSON.stringify({ webRoot: 'htdocs' }) });
+    const failed = mode === 'sync' ? graph.sync(options)
+      : CodeGraph.withInPlaceIndex(root, async (_graph, reindex) => { await reindex(options); });
+    await expect(failed).rejects.toBe(interrupted);
+    // The graph write was committed even though finalization threw.
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual(['htdocs/config.php']);
+
+    write(root, { 'codegraph.json': JSON.stringify({ webRoot: 'public' }) });
+    const retry = await graph.sync();
+
+    expect([retry.filesAdded, retry.filesModified, retry.filesRemoved]).toEqual([0, 0, 0]);
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual(['public/config.php']);
+  }, 120_000);
+
+  it('does not rebind PHP includes when it cannot persist the transition', async () => {
+    const root = tempRoot();
+    write(root, { ...PHP_SITE, 'codegraph.json': JSON.stringify({ webRoot: 'public' }) });
+    const graph = await index(root);
+    const db = DatabaseConnection.open(getDatabasePath(root));
+    try {
+      db.getDb().exec(`CREATE TRIGGER block_php_snapshot BEFORE UPDATE OF value ON project_metadata
+        WHEN OLD.key = 'php_web_roots' AND NEW.value <> OLD.value
+        BEGIN SELECT RAISE(ABORT, 'PHP snapshot is read-only'); END;`);
+    } finally {
+      db.close();
+    }
+
+    write(root, { 'codegraph.json': JSON.stringify({ webRoot: '.' }) });
+    await expect(graph.sync()).rejects.toThrow('PHP snapshot is read-only');
+
+    expect(phpIncludeTargets(graph, 'public/index.php')).toEqual(['public/config.php']);
+  }, 120_000);
+
+  it('recovers an include committed by scoped resolution before the orphan sweep', async () => {
+    const root = tempRoot();
+    write(root, { ...PHP_SITE, 'codegraph.json': JSON.stringify({ webRoot: 'public' }) });
+    const graph = await index(root);
+    const file = 'public/index.php';
+    const interrupted = new Error('interrupted in scoped resolution');
+    write(root, {
+      [file]: `${PHP_SITE[file]}\nprivate_config();\n`,
+      'codegraph.json': JSON.stringify({ webRoot: '.' }),
+    });
+
+    await expect(graph.sync({ paths: [file], onProgress: ({ phase }) => {
+      // The import prerequisite is committed before the resolver reports the call.
+      if (phase === 'resolving' && phpIncludeTargets(graph, file).includes('config.php')) throw interrupted;
+    } })).rejects.toBe(interrupted);
+    expect(phpIncludeTargets(graph, file)).toEqual(['config.php']);
+
+    write(root, { 'codegraph.json': JSON.stringify({ webRoot: 'public' }) });
+    await graph.sync({ paths: [file] });
+
+    expect(phpIncludeTargets(graph, file)).toEqual(['public/config.php']);
+  }, 120_000);
+});
+
 /** What a full index of C_BEFORE holds under a compile database naming `dir`, which names the folder it's in. */
 async function fullIndexWithDb(dir: string): Promise<string[]> {
   const root = tempRoot();
