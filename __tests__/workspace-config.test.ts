@@ -119,6 +119,18 @@ describe('workspace YAML configuration', () => {
     expect(() => scanDirectory(root)).toThrow(/Invalid workspace config/);
   });
 
+  it.each([
+    ['directories: [REDACT_ME', /invalid YAML syntax/i],
+    ['directories: [../REDACT_ME]', /relative directory path/],
+    ['REDACT_ME: true', /unknown setting/],
+    ['background: { REDACT_ME: true }', /unknown background setting/],
+  ])('does not expose raw YAML in configuration diagnostics (%#)', (yaml, expected) => {
+    config(yaml);
+    expect(() => loadScanDirectories(root)).toThrow(expected);
+    try { loadScanDirectories(root); }
+    catch (error) { expect(String(error)).not.toContain('REDACT_ME'); }
+  });
+
   it('supports zero to disable background work without changing the scan selection', () => {
     config('directories: [src]\nbackground: { intervalSeconds: 0 }\n');
     expect(loadBackgroundConfig(root)).toEqual({ enabled: false, intervalSeconds: 0 });
