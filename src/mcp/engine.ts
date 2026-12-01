@@ -213,7 +213,7 @@ export class MCPEngine {
       const { registerWorkspace } = await import('../workspace-registration');
       const target = registrationTarget(scope, projectPath);
       assertNoRebuild(scope.workspaceRoot);
-      const result = await registerWorkspace(target, { allowInitialize: true });
+      const result = await registerWorkspace(target, { allowInitialize: true, expectedWorkspaceRoot: scope.workspaceRoot });
       return { content: [{ type: 'text', text: JSON.stringify(result) }] };
     } catch (error) {
       return registrationError(`Registration failed: ${error instanceof Error ? error.message : String(error)}`);

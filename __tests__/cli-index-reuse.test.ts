@@ -18,8 +18,9 @@ describe('codegraph index --reuse', () => {
   let root: string;
   let indexDir: string;
 
-  function run(cwd: string, ...args: string[]) {
-    const result = spawnSync(process.execPath, [...WASM_RUNTIME_FLAGS, BIN, ...args], {
+  function runCommand(cwd: string, args: string[], preload?: string) {
+    const nodeOptions = preload ? [...WASM_RUNTIME_FLAGS, '--require', preload] : WASM_RUNTIME_FLAGS;
+    const result = spawnSync(process.execPath, [...nodeOptions, BIN, ...args], {
       cwd,
       encoding: 'utf8',
       timeout: 25_000,
@@ -36,7 +37,11 @@ describe('codegraph index --reuse', () => {
       },
     });
     if (result.error) throw result.error;
-    return { status: result.status, output: result.stdout + result.stderr, stdout: result.stdout };
+    return { status: result.status, output: result.stdout + result.stderr, stdout: result.stdout, stderr: result.stderr };
+  }
+
+  function run(cwd: string, ...args: string[]) {
+    return runCommand(cwd, args);
   }
 
   function index(cwd: string, ...args: string[]) {
@@ -118,6 +123,128 @@ describe('codegraph index --reuse', () => {
     expect(metadata(SENTINEL)).toBe('same database');
     expectSearch('nextSymbol', EDITED);
     expectSearch('oldSymbol');
+  });
+
+  it('does not mutate the existing graph when discovery cannot enter a tracked subtree', () => {
+    const nested = path.join(root, 'source', 'nested');
+    const kept = 'source/nested/kept.ts';
+    fs.mkdirSync(nested);
+    fs.writeFileSync(path.join(root, kept), 'export function hiddenByIO() { return 1; }\n');
+    const setup = index(root);
+    expect(setup.status, setup.output).toBe(0);
+    const before = [fileRow(kept), fileRow(EDITED)];
+    expectSearch('hiddenByIO', kept);
+    editSource();
+    const preload = path.join(fixture, 'fail-discovery.cjs');
+    fs.writeFileSync(preload, `
+      const fs = require('node:fs');
+      const readdir = fs.readdirSync;
+      fs.readdirSync = function (file, ...args) {
+        if (file === ${JSON.stringify(nested)}) throw Object.assign(new Error('fixture discovery failure'), { code: 'EIO' });
+        return readdir(file, ...args);
+      };
+    `);
+
+    const result = runCommand(root, ['index', '--reuse', '--verbose'], preload);
+
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toMatch(/discovery.*source\/nested/is);
+    expect([fileRow(kept), fileRow(EDITED)]).toEqual(before);
+    expect(metadata('index_state')).toBe('complete');
+    expectSearch('hiddenByIO', kept);
+    expectSearch('oldSymbol', EDITED);
+    expectNoCliLocks();
+  });
+
+  it.each([
+    ['listed tracked file', STABLE, 'EIO'],
+    ['excluded tracked file', STABLE, 'EACCES'],
+    ['newly listed file', 'source/new.ts', 'EIO'],
+  ] as const)('leaves the graph intact when stat fails after discovery (%s)', (scenario, file, code) => {
+    const before = [fileRow(STABLE), fileRow(EDITED)];
+    if (scenario === 'excluded tracked file') {
+      fs.writeFileSync(path.join(root, 'codegraph.json'), JSON.stringify({ exclude: [STABLE] }));
+    } else if (scenario === 'newly listed file') {
+      fs.writeFileSync(path.join(root, file), 'export function newSymbol() {}\n');
+    }
+    editSource();
+    const preload = path.join(fixture, 'fail-stat.cjs');
+    fs.writeFileSync(preload, `
+      const fs = require('node:fs');
+      const target = ${JSON.stringify(path.join(root, file))};
+      const fail = () => { throw Object.assign(new Error('fixture stat failure'), { code: ${JSON.stringify(code)} }); };
+      const exists = fs.existsSync;
+      fs.existsSync = (file) => file === target ? false : exists(file);
+      const stat = fs.statSync;
+      fs.statSync = (file, ...args) => file === target ? fail() : stat(file, ...args);
+      const promises = require('node:fs/promises');
+      const statAsync = promises.stat;
+      promises.stat = async (file, ...args) => file === target ? fail() : statAsync(file, ...args);
+    `);
+
+    const result = runCommand(root, ['index', '--reuse', '--verbose'], preload);
+
+    expect.soft(result.status, result.output).toBe(1);
+    expect.soft([fileRow(STABLE), fileRow(EDITED)]).toEqual(before);
+    expect(result.output).toMatch(/cannot verify/i);
+    expect(result.output).toContain(file);
+    expect(metadata('index_state')).toBe('complete');
+    expectSearch('stableSymbol', STABLE);
+    expectSearch('oldSymbol', EDITED);
+    expectNoCliLocks();
+  });
+
+  it('removes a tracked file confirmed missing without rewriting its unchanged neighbor', () => {
+    const before = fileRow(STABLE);
+    fs.unlinkSync(path.join(root, EDITED));
+
+    const result = index(root);
+
+    expect(result.status, result.output).toBe(0);
+    expect(fileRow(STABLE)).toEqual(before);
+    expect(fileRow(EDITED)).toBeUndefined();
+    expectSearch('oldSymbol');
+  });
+
+  it.each(['--quiet', '--verbose'])('reports a source open failure after stat succeeds (%s)', (flag) => {
+    fs.writeFileSync(path.join(root, 'source', 'caller.ts'),
+      "import { stableSymbol } from './stable';\nexport function callStable() { return stableSymbol(); }\n");
+    const setup = index(root);
+    expect(setup.status, setup.output).toBe(0);
+    const calls = () => database((db) => db.prepare(`
+      SELECT e.source, e.target, e.kind FROM edges e
+      JOIN nodes caller ON caller.id = e.source JOIN nodes callee ON callee.id = e.target
+      WHERE caller.name = ? AND callee.name = ? AND e.kind = 'calls'
+    `).all('callStable', 'stableSymbol'));
+    const before = fileRow(STABLE);
+    const beforeCalls = calls();
+    expect(beforeCalls).toHaveLength(1);
+    expect(metadata('bulk_extraction_inputs')).toBeTruthy();
+    editSource();
+    const target = path.join(root, STABLE);
+    fs.writeFileSync(target, 'export function unreadReplacement() {}\n');
+    expect(fs.statSync(target).isFile()).toBe(true);
+    const preload = path.join(fixture, 'fail-open.cjs');
+    fs.writeFileSync(preload, `
+      const promises = require('node:fs/promises');
+      const open = promises.open;
+      promises.open = async function (file, ...args) {
+        if (file === ${JSON.stringify(target)}) throw Object.assign(new Error('fixture open failure'), { code: 'EIO' });
+        return open(file, ...args);
+      };
+    `);
+
+    const result = runCommand(root, ['index', '--reuse', flag], preload);
+
+    expect.soft(result.status, result.output).toBe(1);
+    expect.soft(result.stderr).toMatch(/could not read.*source\/stable\.ts.*codegraph index --reuse/is);
+    expect.soft(metadata('index_state')).toBe('failed');
+    expect.soft(metadata('indexed_scope_config')).toBeFalsy();
+    expect.soft(metadata('bulk_extraction_inputs')).toBeFalsy();
+    expect(fileRow(STABLE)).toEqual(before);
+    expect(calls()).toEqual(beforeCalls);
+    expectSearch('nextSymbol', EDITED);
+    expectNoCliLocks();
   });
 
   it('re-extracts all files in the same database when extraction compatibility is unproven', () => {

@@ -4,7 +4,7 @@
  * Handles SQLite database initialization and connection management.
  */
 
-import { SqliteDatabase, SqliteBackend, createDatabase } from './sqlite-adapter';
+import { SqliteDatabase, SqliteBackend, assertRegularDatabaseFile, createDatabase } from './sqlite-adapter';
 import * as fs from 'fs';
 import * as path from 'path';
 import { SchemaVersion } from '../types';
@@ -15,6 +15,20 @@ import { toDatabaseOpenError } from './open-error';
 export { SqliteDatabase, SqliteBackend } from './sqlite-adapter';
 export { DatabaseOpenError } from './open-error';
 export { NodeSqliteUnavailableError } from './node-sqlite';
+
+interface DatabaseOpenOptions {
+  readonly readOnly?: boolean;
+  readonly deferIndexRecovery?: boolean;
+  readonly requireRegularFile?: boolean;
+}
+
+// These eval workers cannot import the TS adapter when running from source.
+// Check the leaf in the worker itself, immediately before opening SQLite.
+const CHECK_REGULAR_DB_IN_WORKER = `
+  if (workerData.requireRegularFile && !require('node:fs').lstatSync(workerData.dbPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error('Expected a regular database file for workspace registration.');
+  }
+`;
 
 /** SQLite's memory-mapped window on the database file: 256 MB. */
 const MMAP_SIZE_BYTES = 268435456;
@@ -110,31 +124,36 @@ export class DatabaseConnection {
    * falls back to LIKE + fuzzy matching (#1532).
    */
   readonly fts5Available: boolean;
+  readonly readOnly: boolean;
+  readonly requireRegularFile: boolean;
 
-  private constructor(db: SqliteDatabase, dbPath: string, backend: SqliteBackend, fts5Available: boolean, readonly readOnly = false) {
+  private constructor(db: SqliteDatabase, dbPath: string, backend: SqliteBackend, fts5Available: boolean, options: DatabaseOpenOptions) {
     this.db = db;
     this.dbPath = dbPath;
     this.backend = backend;
     this.fts5Available = fts5Available;
+    this.readOnly = options.readOnly ?? false;
+    this.requireRegularFile = options.requireRegularFile ?? false;
     this.openedInode = statInode(dbPath);
   }
 
   /**
    * Initialize a new database at the given path
    */
-  static initialize(dbPath: string): DatabaseConnection {
-    // Ensure parent directory exists
+  static initialize(dbPath: string, requireRegularFile = false): DatabaseConnection {
+    // Registration has already selected and locked its storage. Do not recreate it here.
     const dir = path.dirname(dbPath);
-    if (!fs.existsSync(dir)) {
+    if (!requireRegularFile && !fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
 
+    if (requireRegularFile) assertRegularDatabaseFile(dbPath, true);
     const { db, backend } = createDatabase(dbPath);
-    return withOpenFailures(db, dbPath, () => DatabaseConnection.initializeOn(db, backend, dbPath));
+    return withOpenFailures(db, dbPath, () => DatabaseConnection.initializeOn(db, backend, dbPath, requireRegularFile));
   }
 
   /** The rest of {@link initialize}: configure the connection and create the schema. */
-  private static initializeOn(db: SqliteDatabase, backend: SqliteBackend, dbPath: string): DatabaseConnection {
+  private static initializeOn(db: SqliteDatabase, backend: SqliteBackend, dbPath: string, requireRegularFile: boolean): DatabaseConnection {
     configureConnection(db);
 
     // Run schema initialization, splitting FTS5 from the rest so
@@ -181,7 +200,7 @@ export class DatabaseConnection {
       ).run(CURRENT_SCHEMA_VERSION, Date.now(), 'Initial schema includes all migrations');
     }
 
-    return new DatabaseConnection(db, dbPath, backend, fts5Available);
+    return new DatabaseConnection(db, dbPath, backend, fts5Available, { requireRegularFile });
   }
 
   /**
@@ -194,11 +213,12 @@ export class DatabaseConnection {
    * liveness watchdog kills the process before the index commits, every time
    * it starts (#1887). Reads stay correct meanwhile, only slower.
    */
-  static open(dbPath: string, options: { readOnly?: boolean; deferIndexRecovery?: boolean } = {}): DatabaseConnection {
+  static open(dbPath: string, options: DatabaseOpenOptions = {}): DatabaseConnection {
     if (!fs.existsSync(dbPath)) {
       throw new Error(`Database not found: ${dbPath}`);
     }
 
+    if (options.requireRegularFile) assertRegularDatabaseFile(dbPath);
     const { db, backend } = createDatabase(dbPath, options);
     return withOpenFailures(db, dbPath, () => DatabaseConnection.openOn(db, backend, dbPath, options));
   }
@@ -208,7 +228,7 @@ export class DatabaseConnection {
     db: SqliteDatabase,
     backend: SqliteBackend,
     dbPath: string,
-    options: { readOnly?: boolean; deferIndexRecovery?: boolean },
+    options: DatabaseOpenOptions,
   ): DatabaseConnection {
     configureConnection(db, options.readOnly);
 
@@ -221,7 +241,7 @@ export class DatabaseConnection {
     }
 
     // Check and run migrations if needed
-    const conn = new DatabaseConnection(db, dbPath, backend, fts5Available, options.readOnly);
+    const conn = new DatabaseConnection(db, dbPath, backend, fts5Available, options);
     // A concurrent reader must leave migrations, bulk-load repair, and WAL
     // maintenance to the writer, including when versions differ (#1963).
     if (options.readOnly) return conn;
@@ -549,6 +569,7 @@ export class DatabaseConnection {
       const { workerData, parentPort } = require('node:worker_threads');
       let error = null;
       try {
+        ${CHECK_REGULAR_DB_IN_WORKER}
         const { DatabaseSync } = require('node:sqlite');
         const db = new DatabaseSync(workerData.dbPath);
         try {
@@ -571,7 +592,7 @@ export class DatabaseConnection {
     `;
     await new Promise<void>((resolve, reject) => {
       let settled = false;
-      const worker = new WorkerCtor(workerSource, { eval: true, workerData: { dbPath: this.dbPath, statements } });
+      const worker = new WorkerCtor(workerSource, { eval: true, workerData: { dbPath: this.dbPath, requireRegularFile: this.requireRegularFile, statements } });
       worker.once('message', (message: { error: string | null }) => {
         settled = true;
         if (message.error) reject(new Error(`Could not restore the indexes of ${this.dbPath}: ${message.error}`));
@@ -828,6 +849,7 @@ export class DatabaseConnection {
         let row = null;
         let err = null;
         try {
+          ${CHECK_REGULAR_DB_IN_WORKER}
           const { DatabaseSync } = require('node:sqlite');
           const db = new DatabaseSync(workerData.dbPath);
           const mode = workerData.mode === 'TRUNCATE' ? 'TRUNCATE' : 'PASSIVE';
@@ -847,7 +869,7 @@ export class DatabaseConnection {
           resolve(row ? { busy: Number(row.busy), log: Number(row.log), checkpointed: Number(row.checkpointed) } : null);
         };
         try {
-          const worker = new Worker(workerSource, { eval: true, workerData: { dbPath: this.dbPath, mode } });
+          const worker = new Worker(workerSource, { eval: true, workerData: { dbPath: this.dbPath, requireRegularFile: this.requireRegularFile, mode } });
           worker.once('message', (m: { row?: Record<string, number> | null; err?: string | null }) => {
             if (m?.err && process.env.CODEGRAPH_WAL_VALVE_DEBUG) {
               console.error(`[wal-valve] checkpoint worker (${mode}): ${m.err}`);
@@ -931,6 +953,7 @@ export class DatabaseConnection {
       const workerSource = `
         const { workerData, parentPort } = require('node:worker_threads');
         try {
+          ${CHECK_REGULAR_DB_IN_WORKER}
           const { DatabaseSync } = require('node:sqlite');
           const db = new DatabaseSync(workerData.dbPath);
           for (const p of workerData.pragmas) { try { db.exec(p); } catch {} }
@@ -944,7 +967,7 @@ export class DatabaseConnection {
           if (!settled) { settled = true; resolve(); }
         };
         try {
-          const worker = new Worker(workerSource, { eval: true, workerData: { dbPath: this.dbPath, pragmas } });
+          const worker = new Worker(workerSource, { eval: true, workerData: { dbPath: this.dbPath, requireRegularFile: this.requireRegularFile, pragmas } });
           worker.once('message', () => { void worker.terminate(); finish(); });
           worker.once('error', () => { void worker.terminate(); finish(); });
           worker.once('exit', finish);

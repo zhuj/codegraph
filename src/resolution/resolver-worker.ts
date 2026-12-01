@@ -19,7 +19,7 @@ import '../compile-cache';
 
 import { withWorkerActivity, clearCurrentActivity, type WorkerActivity } from '../progress-activity';
 import { parentPort, threadId } from 'worker_threads';
-import { createDatabase, SqliteDatabase } from '../db/sqlite-adapter';
+import { assertRegularDatabaseFile, createDatabase, SqliteDatabase } from '../db/sqlite-adapter';
 import { QueryBuilder } from '../db/queries';
 import { ReferenceResolver } from './index';
 import { SYNTH_PASSES } from './callback-synthesizer';
@@ -37,24 +37,33 @@ let db: SqliteDatabase | null = null;
 let queries: QueryBuilder | null = null;
 let resolver: ReferenceResolver | null = null;
 
+interface ResolverDatabase {
+  readonly dbPath: string;
+  readonly requireRegularFile?: boolean;
+}
+
 type InMessage =
-  | { type: 'open'; dbPath: string; projectRoot: string; frameworks?: string[] }
+  | ({ type: 'open'; projectRoot: string; frameworks?: readonly string[] } & ResolverDatabase)
   | { type: 'scans'; scans: ProjectScans }
   | { type: 'recycle'; id: number }
   | { type: 'resolve'; id: number; refs: UnresolvedReference[]; activity?: WorkerActivity }
   | { type: 'synth'; id: number; pass: string; activity?: WorkerActivity }
   | { type: 'close' };
 
-let dbPath: string | null = null;
+let database: ResolverDatabase | null = null;
+
+function openReadOnly({ dbPath, requireRegularFile }: ResolverDatabase): SqliteDatabase {
+  if (requireRegularFile) assertRegularDatabaseFile(dbPath);
+  return createDatabase(dbPath, { readOnly: true }).db;
+}
 
 port.on('message', (msg: InMessage) => {
   try {
     switch (msg.type) {
       case 'open': {
         const tOpen = Date.now();
-        dbPath = msg.dbPath;
-        const created = createDatabase(msg.dbPath, { readOnly: true });
-        db = created.db;
+        db = openReadOnly(msg);
+        database = { dbPath: msg.dbPath, requireRegularFile: msg.requireRegularFile };
         db.pragma('busy_timeout = 5000');
         db.pragma('cache_size = -32000');
         const tDb = Date.now();
@@ -76,12 +85,11 @@ port.on('message', (msg: InMessage) => {
         // the resolver keeps its warm caches; prepared statements re-prepare
         // lazily. Runs only at the pool-idle boundary, so no query is in
         // flight on this connection.
-        if (!queries || !dbPath) throw new Error('resolver-worker: recycle before open');
+        if (!queries || !database) throw new Error('resolver-worker: recycle before open');
         try {
           db?.close();
         } catch { /* already closed */ }
-        const reopened = createDatabase(dbPath, { readOnly: true });
-        db = reopened.db;
+        db = openReadOnly(database);
         db.pragma('busy_timeout = 5000');
         db.pragma('cache_size = -32000');
         queries.rebind(db);

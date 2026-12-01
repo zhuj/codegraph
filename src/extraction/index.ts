@@ -271,6 +271,15 @@ function needsZeroNodeRepair(file: FileRecord): boolean {
   return file.nodeCount === 0 && !isFileLevelOnlyLanguage(file.language) && !file.errors?.length;
 }
 
+function isRetryableParseError(error: ExtractionError): boolean {
+  return error.code === 'parse_error' && (error.message.includes('Worker exited') ||
+    error.message.includes('memory access out of bounds') || error.message.includes('timed out'));
+}
+
+function blocksInterruptedRecovery(error: ExtractionError): boolean {
+  return error.severity === 'error' && error.code !== 'unsupported_language';
+}
+
 type SyncPathObservation =
   | { kind: 'file'; stat: fs.Stats }
   | { kind: 'absent' }
@@ -2929,6 +2938,28 @@ export class ExtractionOrchestrator {
     return this.ensureDetectedFrameworks(scannedFiles ?? [...this.queries.getAllFilePaths(), ...addedFiles]);
   }
 
+  private bulkExtractionStamp(files: string[], scope: string, overrides: Record<string, Language>): string {
+    const frameworks = this.ensureDetectedFrameworks(files);
+    // Framework names alone are not sufficient: app manifests can change
+    // which framework-specific nodes a file gets without editing that file.
+    const frameworkGates: Array<[string, string[]]> = [];
+    if (this.gatedFrameworks.size > 0) {
+      for (const file of files) this.frameworksForFile(file, frameworks);
+      for (const [dir, declared] of this.manifestDependencies) {
+        const names = [...this.gatedFrameworks].filter(([, deps]) => deps.some((dep) => declared?.has(dep))).map(([name]) => name);
+        if (names.length > 0) frameworkGates.push([dir, names]);
+      }
+    }
+    return hashContent(JSON.stringify({
+      version: EXTRACTION_VERSION,
+      scope,
+      overrides: Object.entries(overrides).sort(),
+      frameworks,
+      activeFrameworkGates: [...this.gatedFrameworks.keys()].sort(),
+      frameworkGates: frameworkGates.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
+    }));
+  }
+
   /**
    * Index all files in the project
    */
@@ -2946,7 +2977,8 @@ export class ExtractionOrchestrator {
       registration?: RegistrationScan;
       // A dedicated writer can commit in file order (#1015) on a fresh DB,
       // where the main thread performs no DB work during the parse loop.
-      storeWriter?: { dbPath: string; fastInit: boolean };
+      storeWriter?: { dbPath: string; fastInit: boolean; requireRegularFile?: boolean };
+      onExtractionStart: (stamp: string, retainedInputsMatch: boolean) => void;
       beginBulkRewrite: () => void;
       onExtractionComplete: (stamp: string) => void;
     }
@@ -2961,11 +2993,6 @@ export class ExtractionOrchestrator {
     let filesErrored = 0;
     let totalNodes = 0;
     let totalEdges = 0;
-
-    // Custom extension → language overrides from the project's codegraph.json.
-    // Threaded into language detection so custom-extension files load the right
-    // grammar and store under the mapped language.
-    const overrides = loadExtensionOverrides(this.rootDir);
 
     const log = verbose
       ? (msg: string) => { console.log(`[worker] ${msg}`); }
@@ -2982,10 +3009,11 @@ export class ExtractionOrchestrator {
     // early-run 5-10s single stalls were observed on 95k-file repos but never
     // attributed — these labels settle scan vs framework-detect vs grammars.
     const tScan = Date.now();
+    const overrides = loadExtensionOverrides(this.rootDir);
     const scopeFingerprint = this.scopeFingerprint();
     const skipStats: ScanSkipStats = { unsupportedByExtension: new Map() };
     this.manifestEvidence = null;
-    let discoveryFailed = false;
+    let failedDiscoveryPath: string | undefined;
     const files = await scanDirectoryAsync(this.rootDir, (current, file) => {
       onProgress?.({
         phase: 'scanning',
@@ -2993,8 +3021,13 @@ export class ExtractionOrchestrator {
         total: 0,
         currentFile: file,
       });
-    }, skipStats, (evidence) => { this.manifestEvidence = evidence; }, () => { discoveryFailed = true; }, load?.registration);
+    }, skipStats, (evidence) => { this.manifestEvidence = evidence; }, ({ relativePath }) => { failedDiscoveryPath ??= relativePath; }, load?.registration);
     if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] scan: ${Date.now() - tScan}ms (${files.length} files)`);
+    // An unvisited directory is not evidence that its indexed descendants
+    // disappeared. Fail before marking the run or sweeping any existing rows.
+    if (failedDiscoveryPath !== undefined && !load?.registration) {
+      throw new Error(`Incomplete source discovery at ${failedDiscoveryPath || '.'}. Fix the source access error and retry "codegraph index".`);
+    }
     /** Only meaningful when nothing was indexable — see IndexResult (#1502). */
     const skipSummary = (): Pick<IndexResult, 'filesSkippedUnsupported' | 'topUnsupportedExtensions'> => {
       let total = 0;
@@ -3020,6 +3053,29 @@ export class ExtractionOrchestrator {
     const frameworkNames = this.ensureDetectedFrameworks(files);
     if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] framework-detect: ${Date.now() - tFw}ms`);
 
+    const extractionStamp = this.bulkExtractionStamp(files, scopeFingerprint, overrides);
+    const rewrite = load?.reusableInputs !== extractionStamp;
+    const previousInputs = rewrite ? null : this.queries.getAllFilesWithBulkInputs();
+    const scanFiles = new Set(files);
+    const trackedBeforeStore = load?.registration ? null : previousInputs ?? this.queries.getAllFiles();
+    if (trackedBeforeStore?.length && !signal?.aborted) {
+      // Readdir can list a name whose stat fails, and scope filtering can
+      // hide a tracked path. Observe both inventories before deleting any row.
+      const candidates = [...files];
+      for (const { path: filePath } of trackedBeforeStore) {
+        if (!scanFiles.has(filePath)) candidates.push(filePath);
+      }
+      const observations = readAheadInOrder(candidates, async (filePath) => ({
+        filePath, observation: await observeSyncPathAsync(path.join(this.rootDir, filePath)),
+      }), { maxReads: FILE_IO_BATCH_SIZE, signal });
+      for await (const { filePath, observation } of observations) {
+        if (observation.kind === 'unknown') {
+          throw new Error(`Cannot verify source file ${filePath}. Fix the source access error and retry "codegraph index".`, { cause: observation.error });
+        }
+        if (observation.kind === 'absent') scanFiles.delete(filePath);
+      }
+    }
+
     if (signal?.aborted) {
       return {
         success: false,
@@ -3033,30 +3089,10 @@ export class ExtractionOrchestrator {
       };
     }
 
-    // The resolver's framework inventory can differ from extraction's. Even
-    // with identical detected names, a changed package manifest can enable
-    // or disable framework-specific nodes in a particular app directory.
-    const frameworkGates: Array<[string, string[]]> = [];
-    if (this.gatedFrameworks.size > 0) {
-      for (const file of files) this.frameworksForFile(file, frameworkNames);
-      // Record what the app gates actually consulted, not every source
-      // directory. Adding a source directory without a manifest is compatible.
-      for (const [dir, declared] of this.manifestDependencies) {
-        const names = [...this.gatedFrameworks].filter(([, deps]) => deps.some((dep) => declared?.has(dep))).map(([name]) => name);
-        if (names.length > 0) frameworkGates.push([dir, names]);
-      }
+    if (!load?.registration && this.scopeFingerprint() !== scopeFingerprint) {
+      throw new Error('Index extraction settings changed during discovery. Retry "codegraph index".');
     }
-    const extractionStamp = hashContent(JSON.stringify({
-      version: EXTRACTION_VERSION,
-      scope: scopeFingerprint,
-      overrides: Object.entries(overrides).sort(),
-      frameworks: frameworkNames,
-      // A newly gated framework can change a child app even when that
-      // app's manifest stops lookup before the manifest that enabled it.
-      activeFrameworkGates: [...this.gatedFrameworks.keys()].sort(),
-      frameworkGates: frameworkGates.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
-    }));
-    const rewrite = load?.reusableInputs !== extractionStamp;
+    load?.onExtractionStart(extractionStamp, previousInputs?.every((file) => file.bulkExtractionInputs === extractionStamp) ?? false);
     if (rewrite) load?.beginBulkRewrite();
 
     // Matching hashes must not preserve wiped zero-node rows (#1541).
@@ -3065,12 +3101,12 @@ export class ExtractionOrchestrator {
     // Re-indexing an existing workspace must remove rows whose directories
     // were deselected or excluded. Preserve surviving callers as unresolved
     // references, matching incremental sync's removal behavior.
-    const scanFiles = new Set(files);
     const reusableFiles = rewrite ? null : new Map<string, FileRecordWithBulkInputs>();
-    const trackedFiles = reusableFiles ? this.queries.getAllFilesWithBulkInputs() : this.queries.getAllFiles();
+    const trackedFiles = trackedBeforeStore ?? previousInputs ?? this.queries.getAllFiles();
     for (const tracked of trackedFiles) {
-      if (scanFiles.has(tracked.path) && fs.existsSync(path.join(this.rootDir, tracked.path))) {
-        reusableFiles?.set(tracked.path, tracked);
+      if (scanFiles.has(tracked.path) && (!load?.registration || fs.existsSync(path.join(this.rootDir, tracked.path)))) {
+        // The zero-node heal may have just removed an error-free wiped row.
+        if (reusableFiles && !needsZeroNodeRepair(tracked)) reusableFiles.set(tracked.path, tracked);
       } else {
         this.removeIndexedFile(tracked.path);
       }
@@ -3155,7 +3191,7 @@ export class ExtractionOrchestrator {
       // order, so bundles posted while the worker is still booting queue
       // behind 'open'. A boot failure surfaces at the first drain() — same
       // propagation point as a store error.
-      storeWriter = new StoreWriter(storeWorkerPath, storeWriterOpts.dbPath, storeWriterOpts.fastInit);
+      storeWriter = new StoreWriter(storeWorkerPath, storeWriterOpts.dbPath, storeWriterOpts.fastInit, storeWriterOpts.requireRegularFile);
       log('Store writer thread active');
     }
     /** Queue-depth bound for un-acked bundles (bundles hold whole node/edge arrays). */
@@ -3562,10 +3598,7 @@ export class ExtractionOrchestrator {
     // parses, and this pass parses one file at a time with the store strictly
     // after each parse resolves, so the stall window can't recur here.
     const retryableErrors = errors.filter(
-      (e) => e.code === 'parse_error' && e.filePath &&
-        (e.message.includes('Worker exited') ||
-         e.message.includes('memory access out of bounds') ||
-         e.message.includes('timed out'))
+      (e) => e.filePath && isRetryableParseError(e)
     );
 
     if (retryableErrors.length > 0 && pool) {
@@ -3693,8 +3726,9 @@ export class ExtractionOrchestrator {
     if (pool) await pool.destroy();
 
     if (!signal?.aborted) {
-      const verified = !discoveryFailed && filesIndexed + filesSkipped >= total && errors.every((e) => e.severity !== 'error');
-      this.queries.setMetadata('indexed_scope_config', verified && this.scopeFingerprint() === scopeFingerprint ? scopeFingerprint : '');
+      const verified = failedDiscoveryPath === undefined && filesIndexed + filesSkipped >= total &&
+        errors.every((e) => e.severity !== 'error') && this.scopeFingerprint() === scopeFingerprint;
+      this.queries.setMetadata('indexed_scope_config', verified ? scopeFingerprint : '');
       if (verified) {
         load?.onExtractionComplete(extractionStamp);
       }
@@ -3772,7 +3806,12 @@ export class ExtractionOrchestrator {
 
   private async indexSourceFile(
     relativePath: string,
-    sync?: { readonly snapshot?: SyncSourceSnapshot; readonly parsed?: SyncPreparedParse; readonly assertSameRoot: () => void }
+    sync?: {
+      readonly snapshot?: SyncSourceSnapshot;
+      readonly parsed?: SyncPreparedParse;
+      readonly overrides?: Record<string, Language>;
+      readonly assertSameRoot: () => void;
+    }
   ): Promise<ExtractionResult> {
     // Indexing read: follow in-root symlinks (the `../` guard still applies), #935.
     const fullPath = validatePathWithinRoot(this.rootDir, relativePath, { allowSymlinkEscape: true });
@@ -3852,7 +3891,7 @@ export class ExtractionOrchestrator {
     }
 
     return sync
-      ? this.indexSourceContent(relativePath, { content, stats }, {})
+      ? this.indexSourceContent(relativePath, { content, stats }, { overrides: sync.overrides })
       : this.indexFileWithContent(relativePath, content, stats);
   }
 
@@ -3871,7 +3910,7 @@ export class ExtractionOrchestrator {
   private async indexSourceContent(
     relativePath: string,
     { content, stats, contentHash }: SourceContent,
-    sync?: { readonly parsed?: SyncPreparedParse }
+    sync?: { readonly parsed?: SyncPreparedParse; readonly overrides?: Record<string, Language> }
   ): Promise<ExtractionResult> {
     // Prevent `../` traversal; follow in-root symlinks like the directory walk (#935).
     const fullPath = validatePathWithinRoot(this.rootDir, relativePath, { allowSymlinkEscape: true });
@@ -3886,7 +3925,7 @@ export class ExtractionOrchestrator {
       };
     }
 
-    const language = detectLanguage(relativePath, content, loadExtensionOverrides(this.rootDir), this.rootDir);
+    const language = detectLanguage(relativePath, content, sync?.overrides ?? loadExtensionOverrides(this.rootDir), this.rootDir);
 
     // Check file size
     if (stats.size > MAX_SOURCE_FILE_SIZE_BYTES) {
@@ -4032,7 +4071,8 @@ export class ExtractionOrchestrator {
       // A row an older engine stored while the grammar could not load
       // (#2335) records no parse at all: any real result replaces it.
       const existingNeverParsed = hasGrammarLoadFailure(existingFile.errors);
-      if (!existingNeverParsed && (!existingIsMarker || !incomingHasContent)) {
+      const recovered = existingFile.errors?.some(blocksInterruptedRecovery) && !result.errors.some(blocksInterruptedRecovery);
+      if (!existingNeverParsed && !recovered && (!existingIsMarker || !incomingHasContent)) {
         return; // No changes
       }
     }
@@ -4463,6 +4503,7 @@ export class ExtractionOrchestrator {
       readonly verifyContent?: boolean;
       readonly verifyPaths?: readonly string[];
       readonly scopeFingerprint?: string;
+      readonly interruptedInputs?: string;
       readonly registration?: RegistrationScan & { readonly knownFrameworks: readonly string[] };
     } = {}
   ): Promise<SyncResult> {
@@ -4475,6 +4516,17 @@ export class ExtractionOrchestrator {
       }
     };
     const scopeFingerprint = policy.scopeFingerprint ?? this.scopeFingerprint();
+    const interruptedInputs = policy.interruptedInputs;
+    const recoveryOverrides = interruptedInputs ? loadExtensionOverrides(this.rootDir) : undefined;
+    const retryStoredErrors = (file: FileRecord): boolean => hasGrammarLoadFailure(file.errors) ||
+      (!!interruptedInputs && file.errors?.some((e) => blocksInterruptedRecovery(e) && isRetryableParseError(e)) === true);
+    const hasUnrecoveredError = (file?: FileRecord | null): boolean =>
+      !!interruptedInputs && file?.errors?.some(blocksInterruptedRecovery) === true;
+    const assertReconcileScope = () => {
+      if (interruptedInputs && this.scopeFingerprint() !== scopeFingerprint) {
+        throw new Error('Extraction settings changed during interrupted index recovery. Retry with the original settings or use "codegraph index" to rebuild.');
+      }
+    };
     const indexedScope = this.queries.getMetadata('indexed_scope_config');
     const registration = policy.registration;
     const hints = scopedPaths?.length ? scopedPaths : policy.verifyPaths;
@@ -4562,6 +4614,19 @@ export class ExtractionOrchestrator {
       // Discovery failures can hide a new source too, not just a tracked one.
       if (registration) failedFilePaths.push(...failedDiscoveryPaths);
     }
+    let recoveryFrameworks: string[] | undefined;
+    if (interruptedInputs && recoveryOverrides) {
+      if (failedDiscoveryPaths.size > 0) {
+        throw new Error('Could not verify full workspace coverage. Fix the source discovery errors and retry "codegraph index --resume".');
+      }
+      assertReconcileScope();
+      this.detectedFrameworkNames = null;
+      this.detectionReads.clear();
+      if (this.bulkExtractionStamp(currentFiles, scopeFingerprint, recoveryOverrides) !== interruptedInputs) {
+        throw new Error('Cannot recover: the interrupted index used different extraction settings. Restore them or use "codegraph index" to rebuild.');
+      }
+      recoveryFrameworks = this.ensureDetectedFrameworks();
+    }
     // As the pages reconcile tracked files, this set shrinks to only adds.
     const untrackedDiscovered = new Set(currentFiles);
 
@@ -4646,8 +4711,10 @@ export class ExtractionOrchestrator {
         // An older engine may have stored a grammar failure without a parse
         // (#2335). Retry it even if both the stat and hash still match.
         if (registration?.retry || policy.verifyContent || hintedPaths?.has(filePath) || size !== tracked.size ||
-            Math.floor(mtimeMs) !== Math.floor(tracked.modifiedAt) || hasGrammarLoadFailure(tracked.errors)) {
+            Math.floor(mtimeMs) !== Math.floor(tracked.modifiedAt) || retryStoredErrors(tracked)) {
           trackedNeedingContent.set(filePath, { file: tracked, stat: observation.stat });
+        } else if (hasUnrecoveredError(tracked)) {
+          failedFilePaths.push(filePath);
         }
       }
     };
@@ -4683,6 +4750,7 @@ export class ExtractionOrchestrator {
       }
     }
     assertSameRoot();
+    assertReconcileScope();
     for (const filePath of wipedPaths) this.queries.deleteFile(filePath);
     // The references other files make THROUGH the removed ones to files that
     // stay (a package `__init__.py` or an `index.ts` re-exporting what it
@@ -4752,7 +4820,7 @@ export class ExtractionOrchestrator {
       }
       const contentHash = hashContent(content);
 
-      if (!tracked || registration?.retry || tracked.contentHash !== contentHash || hasGrammarLoadFailure(tracked.errors)) {
+      if (!tracked || registration?.retry || tracked.contentHash !== contentHash || retryStoredErrors(tracked)) {
         onFileChange?.(filePath, content);
         filesToIndex.push(filePath);
         changedFilePaths.push(filePath);
@@ -4773,6 +4841,8 @@ export class ExtractionOrchestrator {
           sourceSnapshots.set(filePath, { content, stats: read.stats, contentHash });
           retainedSourceBytes += retainedBytes;
         }
+      } else if (hasUnrecoveredError(tracked)) {
+        failedFilePaths.push(filePath);
       } else if (candidate && stableTouch(tracked, candidate.stat, read)) {
         this.queries.advanceFileModifiedAt(tracked, read.stats.mtimeMs);
       }
@@ -4792,8 +4862,8 @@ export class ExtractionOrchestrator {
     // The frameworks every file below is extracted with, current (#2516).
     if (addedFilePaths.length > 0 || removedFilePaths.length > 0) this.detectionFileListChanged = true;
     const tDetect = Date.now();
-    let detectedFrameworks: string[] | undefined;
-    if (filesToIndex.length > 0) {
+    let detectedFrameworks = recoveryFrameworks;
+    if (filesToIndex.length > 0 && !recoveryFrameworks) {
       if (registration) {
         this.detectedFrameworkNames = null;
         detectedFrameworks = this.ensureDetectedFrameworks(currentFiles, { scan: registration, knownFrameworks: registration.knownFrameworks });
@@ -4805,7 +4875,7 @@ export class ExtractionOrchestrator {
       console.error(`[phase-timing] sync-framework-detect: ${Date.now() - tDetect}ms (${detectedFrameworks ? 'detected again' : 'unchanged'})`);
     }
 
-    const overrides = filesToIndex.length > 0 ? loadExtensionOverrides(this.rootDir) : {};
+    const overrides = recoveryOverrides ?? (filesToIndex.length > 0 ? loadExtensionOverrides(this.rootDir) : {});
     const languages = preloadLanguagesForFiles(filesToIndex, overrides, this.rootDir);
     if (languages.length > 0) await loadGrammarsForLanguages(languages);
 
@@ -4824,6 +4894,7 @@ export class ExtractionOrchestrator {
       // Grammar/worker waits and the progress callback may have outlived the
       // original checkout. Recheck before resolving paths or mutating the index.
       assertSameRoot();
+      assertReconcileScope();
       if (registration && !registrationTargetAllowed(path.join(this.rootDir, filePath), registration, false)) {
         failedFilePaths.push(filePath);
         return;
@@ -4831,9 +4902,13 @@ export class ExtractionOrchestrator {
 
       const snapshot = sourceSnapshots.get(filePath);
       if (snapshot) sourceSnapshots.delete(filePath);
-      const result = await this.indexSourceFile(filePath, { snapshot, parsed, assertSameRoot });
+      const result = await this.indexSourceFile(filePath, { snapshot, parsed, overrides: recoveryOverrides, assertSameRoot });
       if (parsed?.result === result) workerResultsUsed++;
-      if (result.errors.some(e => e.severity === 'error')) failedFilePaths.push(filePath);
+      const stillErrored = hasUnrecoveredError(trackedNeedingContent.get(filePath)?.file) &&
+        hasUnrecoveredError(this.queries.getFileByPath(filePath));
+      if (stillErrored || result.errors.some(interruptedInputs ? blocksInterruptedRecovery : (e) => e.severity === 'error')) {
+        failedFilePaths.push(filePath);
+      }
       if (!hasGrammarLoadFailure(result.errors)) nodesUpdated += result.nodes.length; // else nothing was stored (#2335)
 
       const pause = backpressure?.();

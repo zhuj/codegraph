@@ -10,6 +10,7 @@
  * SQLite with WAL and FTS5; there is no native build step or Wasm fallback.
  */
 
+import { lstatSync } from 'node:fs';
 import { loadNodeSqlite } from './node-sqlite';
 import { toDatabaseOpenError } from './open-error';
 import { toWslSharedIndexError } from './wsl-shared-index';
@@ -227,5 +228,13 @@ export function createDatabase(dbPath: string, opts?: { readOnly?: boolean }): {
     // A runtime without node:sqlite says so (NodeSqliteUnavailableError);
     // anything SQLite itself reported names its code and the path.
     throw toDatabaseOpenError(error, dbPath);
+  }
+}
+
+/** Registration permits a linked storage directory, not a linked database file. */
+export function assertRegularDatabaseFile(dbPath: string, allowMissing = false): void {
+  const stat = lstatSync(dbPath, { throwIfNoEntry: false });
+  if (stat ? !stat.isFile() : !allowMissing) {
+    throw new Error('Expected a regular database file for workspace registration.');
   }
 }

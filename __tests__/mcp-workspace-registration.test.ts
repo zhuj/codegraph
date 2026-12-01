@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CodeGraph from '../src';
 import { isInitialized } from '../src/directory';
 import { WASM_RUNTIME_FLAGS } from '../src/extraction/wasm-runtime-flags';
+import { MCPEngine } from '../src/mcp/engine';
+import { registrationScope } from '../src/mcp/registration-scope';
 import { getStaticTools, ToolHandler } from '../src/mcp/tools';
 import { getWorkspaceConfigPath, loadWorkspaceConfig } from '../src/workspace-config';
 
@@ -67,6 +69,37 @@ describe('explicit MCP workspace registration', () => {
     } finally {
       vi.unstubAllEnvs();
       await handler.closeAll();
+    }
+  });
+
+  it('refuses registration when workspace discovery changes before the writer starts', async () => {
+    const root = makeDir('workspace');
+    const nested = path.join(root, 'subtree');
+    fs.mkdirSync(nested);
+    const file = getWorkspaceConfigPath(root);
+    const marker = path.dirname(file);
+    const moved = path.join(base, 'saved-marker');
+    fs.mkdirSync(marker);
+    fs.writeFileSync(file, config);
+    const engine = new MCPEngine({ watch: false });
+    const scope = registrationScope(root);
+    const writer = CodeGraph.registerWorkspaceDirectory.bind(CodeGraph);
+    const beforeWriter = vi.spyOn(CodeGraph, 'registerWorkspaceDirectory').mockImplementationOnce((...args) => {
+      fs.renameSync(marker, moved);
+      return writer(...args);
+    });
+    vi.stubEnv('CODEGRAPH_MCP_TOOLS', REGISTER);
+    try {
+      const response = await engine.executeRegistration({ projectPath: 'subtree' }, scope);
+
+      expect.soft(response.isError).toBe(true);
+      expect.soft(response.content[0]?.text).toMatch(/workspace changed during registration/);
+      expect.soft(fs.existsSync(path.dirname(getWorkspaceConfigPath(nested)))).toBe(false);
+      expect(fs.readFileSync(path.join(moved, path.basename(file)), 'utf8')).toBe(config);
+    } finally {
+      beforeWriter.mockRestore();
+      vi.unstubAllEnvs();
+      await engine.stop();
     }
   });
 

@@ -1,7 +1,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { findNearestCodeGraphRoot, isCodeGraphDataDir, unsafeConfiguredIndexRootReason } from './directory';
+import { DATABASE_FILENAME } from './db';
+import { findNearestCodeGraphRoot, getCodeGraphDir, isCodeGraphDataDir, unsafeConfiguredIndexRootReason } from './directory';
 import type { QueryBuilder } from './db/queries';
+import { assertRegularDatabaseFile } from './db/sqlite-adapter';
 import type { IndexProgress, RegistrationScan, SyncResult } from './extraction';
 import type { ProgressActivity } from './progress-activity';
 import { escapesRoot } from './utils';
@@ -9,6 +11,8 @@ import { editWorkspaceConfig, loadScanDirectories } from './workspace-config';
 
 export interface WorkspaceRegistrationOptions {
   readonly allowInitialize?: boolean;
+  /** Canonical workspace already authorized by the MCP session. */
+  readonly expectedWorkspaceRoot?: string;
   readonly onProgress?: (progress: IndexProgress) => void;
   readonly activity?: ProgressActivity;
 }
@@ -30,6 +34,7 @@ interface RegistrationDirectory {
 export interface WorkspaceRegistrationRequest extends RegistrationDirectory {
   readonly options: WorkspaceRegistrationOptions;
   readonly validate: () => void;
+  readonly ensureDataDirectory: () => string;
 }
 
 function realDirectory(dir: string): string {
@@ -47,7 +52,7 @@ function targetDirectory(start: string): RegistrationDirectory {
   const lexicalRoot = findNearestCodeGraphRoot(start);
   // Honor the lexical workspace first so an in-workspace alias cannot switch
   // to a different workspace by pointing at a directory beyond its boundary.
-  const workspaceRoot = lexicalRoot ? realDirectory(lexicalRoot) : findNearestCodeGraphRoot(realStart) ?? realStart;
+  const workspaceRoot = realDirectory(lexicalRoot ?? findNearestCodeGraphRoot(realStart) ?? realStart);
   const containingRoot = findNearestCodeGraphRoot(path.dirname(lexicalRoot ?? start));
   if (containingRoot && lexicalRoot && path.relative(realDirectory(lexicalRoot), lexicalRoot) !== '' &&
     escapesRoot(path.relative(realDirectory(containingRoot), realStart))) {
@@ -67,26 +72,71 @@ function targetDirectory(start: string): RegistrationDirectory {
   return { workspaceRoot, directory };
 }
 
-/** Register an existing directory against its nearest workspace, not a nested DB. */
-export async function registerWorkspace(startPath: string, options: WorkspaceRegistrationOptions = {}): Promise<WorkspaceRegistrationResult> {
-  const { CodeGraph } = await import('./index');
-  return CodeGraph.registerWorkspaceDirectory(startPath, options);
+interface DirectoryIdentity {
+  readonly path: string;
+  readonly dev: bigint;
+  readonly ino: bigint;
 }
 
-export function workspaceRegistrationRequest(startPath: string, options: WorkspaceRegistrationOptions): WorkspaceRegistrationRequest {
+function directoryIdentity(dir: string): DirectoryIdentity | undefined {
+  const stat = fs.statSync(dir, { bigint: true, throwIfNoEntry: false });
+  return stat?.isDirectory() ? { path: fs.realpathSync.native(dir), dev: stat.dev, ino: stat.ino } : undefined;
+}
+
+function sameDirectory(left: DirectoryIdentity | undefined, right: DirectoryIdentity | undefined): boolean {
+  return left?.path === right?.path && left?.dev === right?.dev && left?.ino === right?.ino;
+}
+
+function changedScope(): Error {
+  return new Error('The directory or its containing workspace changed during registration; retry.');
+}
+
+/** Register an existing directory against its nearest workspace, not a nested DB. */
+export async function registerWorkspace(startPath: string, options: WorkspaceRegistrationOptions = {}): Promise<WorkspaceRegistrationResult> {
+  // Bind the checked selection before importing the writer can yield.
+  const request = workspaceRegistrationRequest(startPath, options);
+  const { CodeGraph } = await import('./index');
+  return CodeGraph.registerWorkspaceDirectory(request);
+}
+
+function workspaceRegistrationRequest(startPath: string, options: WorkspaceRegistrationOptions): WorkspaceRegistrationRequest {
   if (!startPath.trim()) throw new Error('Expected an existing directory for workspace registration');
   const start = path.resolve(startPath);
   const target = targetDirectory(start);
-  const selected = path.resolve(target.workspaceRoot, target.directory);
-  const identity = fs.statSync(selected, { bigint: true });
-  return { ...target, options, validate: () => {
+  const { workspaceRoot, directory } = target;
+  if (options.expectedWorkspaceRoot !== undefined && workspaceRoot !== options.expectedWorkspaceRoot) throw changedScope();
+  const selected = path.resolve(workspaceRoot, directory);
+  const workspaceIdentity = directoryIdentity(workspaceRoot);
+  const selectedIdentity = directoryIdentity(selected);
+  if (workspaceIdentity?.path !== workspaceRoot || selectedIdentity?.path !== selected) throw changedScope();
+  const marker = getCodeGraphDir(workspaceRoot);
+  let dataIdentity = directoryIdentity(marker);
+  const validateDatabaseLeaf = () => {
+    if (dataIdentity) assertRegularDatabaseFile(path.join(dataIdentity.path, DATABASE_FILENAME), true);
+  };
+  validateDatabaseLeaf();
+  const validate = () => {
     const current = targetDirectory(start);
-    const stat = fs.statSync(selected, { bigint: true });
-    if (current.workspaceRoot !== target.workspaceRoot || current.directory !== target.directory ||
-      stat.dev !== identity.dev || stat.ino !== identity.ino) {
-      throw new Error('The directory or its containing workspace changed during registration; retry.');
+    if (current.workspaceRoot !== workspaceRoot || current.directory !== directory ||
+      !sameDirectory(workspaceIdentity, directoryIdentity(workspaceRoot)) ||
+      !sameDirectory(selectedIdentity, directoryIdentity(selected)) ||
+      getCodeGraphDir(workspaceRoot) !== marker || !sameDirectory(dataIdentity, directoryIdentity(marker))) {
+      throw changedScope();
     }
-  } };
+    validateDatabaseLeaf();
+  };
+  const ensureDataDirectory = () => {
+    if (!dataIdentity) {
+      validate();
+      // Only adopt a marker this request created, not one that appeared while it waited.
+      fs.mkdirSync(marker);
+      dataIdentity = directoryIdentity(marker);
+      if (dataIdentity?.path !== marker) throw changedScope();
+      validate();
+    }
+    return dataIdentity.path;
+  };
+  return { ...target, options, validate, ensureDataDirectory };
 }
 
 export const REGISTRATION_STATE_KEY = 'workspace_registration';
@@ -151,6 +201,7 @@ export function prepareWorkspaceRegistration({ request, queries, scopeFingerprin
   let added = false;
   if (!covered) {
     const edited = editWorkspaceConfig(workspaceRoot, (current) => {
+      validate();
       prior = current.directories ?? ['.'];
       before = scopeFingerprint(prior);
       added = !prior.some((dir) => covers(dir, directory));

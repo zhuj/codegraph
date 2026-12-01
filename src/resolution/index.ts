@@ -2899,6 +2899,8 @@ export class ReferenceResolver {
     // a 22GB WAL on a 4.6GB DB (migration plan §7a.1).
     parallel?: {
       dbPath: string;
+      /** Keep the registration writer's database-leaf policy on worker opens. */
+      requireRegularFile?: boolean;
       /**
        * A full index: the workers may take this resolver's frameworks, detected
        * on this same index, and its reads of files the parse has just read.
@@ -2990,7 +2992,8 @@ export class ReferenceResolver {
         this.projectRoot,
         parallel.shareFrameworks ? this.getDetectedFrameworks() : undefined,
         worth,
-        parallel.beforePool
+        parallel.beforePool,
+        parallel.requireRegularFile
       );
       if (p) {
         const scans = parallel.shareFrameworks ? this.projectScans() : {};

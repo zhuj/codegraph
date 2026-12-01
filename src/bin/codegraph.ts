@@ -446,6 +446,15 @@ type IndexResult = {
   topUnsupportedExtensions?: { ext: string; count: number }[];
 };
 
+/** Use stderr even in quiet mode: an unreadable source made this run incomplete. */
+function reportInPlaceReadFailure(result: IndexResult): boolean {
+  if (result.success) return false;
+  const paths = result.errors.flatMap((e) => e.code === 'read_error' ? [e.filePath ?? '(unknown file)'] : []);
+  if (paths.length === 0) return false;
+  error(`Could not read ${formatNumber(paths.length)} source file(s): ${samplePaths(paths)}. Fix source access and retry "codegraph index --reuse".`);
+  return true;
+}
+
 /**
  * Print indexing results using clack log methods
  */
@@ -1149,7 +1158,9 @@ program
             const supervision = installCommandSupervision('index', { progressPaths: [dbPath, `${dbPath}-wal`] });
             try {
               if (options.quiet) {
-                if (!(await index()).success) process.exitCode = 1;
+                const result = await index();
+                if (options.reuse) reportInPlaceReadFailure(result);
+                if (!result.success) process.exitCode = 1;
                 return;
               }
 
@@ -1168,7 +1179,11 @@ program
               };
 
               const result = await renderIndex();
-              printIndexResult(clack, result, projectPath);
+              if (options.reuse && reportInPlaceReadFailure(result)) {
+                writeErrorLog(projectPath, result.errors);
+              } else {
+                printIndexResult(clack, result, projectPath);
+              }
               await recordIndexTelemetry(cg, result);
 
               // The zero-node hint is only meaningful on a fresh rebuild;
@@ -1196,7 +1211,7 @@ program
       // The rebuild now takes the write lock before it replaces the database,
       // so a busy lock is reported here instead of from indexAll's result.
       if (err instanceof LockUnavailableError) {
-        if (!options.quiet || options.resume) error(err.message);
+        if (!options.quiet || options.resume || options.reuse) error(err.message);
         process.exit(1);
       }
       error(`Failed to index: ${err instanceof Error ? err.message : String(err)}`);
