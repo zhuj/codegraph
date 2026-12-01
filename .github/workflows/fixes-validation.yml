@@ -93,3 +93,16 @@ jobs:
           __tests__/go-func-field-dispatch.test.ts
           __tests__/const-alias-flow.test.ts
           __tests__/liveness-watchdog-projects.test.ts
+          __tests__/cli-index-resume.test.ts
+          __tests__/cli-index-reuse.test.ts
+          __tests__/config-file-not-regular.test.ts
+          __tests__/explore-listed-members.test.ts
+          __tests__/explore-named-sizing.test.ts
+          __tests__/explore-output-budget.test.ts
+          __tests__/index-all-reindex.test.ts
+          __tests__/index-command.test.ts
+          __tests__/linked-worktree-plain-root.test.ts
+          __tests__/query-pool.test.ts
+          __tests__/serve-no-telemetry.test.ts
+          __tests__/windows-powershell-module-path.test.ts
+          __tests__/workspace-registration.test.ts
