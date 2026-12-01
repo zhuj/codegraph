@@ -1023,8 +1023,17 @@ end
       ['was killed', 'indexing'],
       ['failed', 'failed'],
     ])('starts over after an index that %s', async (_, state) => {
+      const metadata = vi.spyOn(QueryBuilder.prototype, 'setMetadata');
       const { root, cg } = await indexed(WITH_CALLER);
-      (cg as unknown as { queries: QueryBuilder }).queries.setMetadata('index_state', state);
+      const started = metadata.mock.calls.filter(([key, value]) =>
+        value && (key === 'indexing_extraction_inputs' || key === 'indexing_with_extraction_version'));
+      metadata.mockRestore();
+      const queries = (cg as unknown as { queries: QueryBuilder }).queries;
+      if (state === 'indexing') {
+        expect(started).toHaveLength(2);
+        for (const [key, value] of started) queries.setMetadata(key, value);
+      }
+      queries.setMetadata('index_state', state);
       const project = vi.spyOn(ParameterFlowQueries.prototype, 'getReachedMethods');
       write(root, { 'lib/reference.rb': `# a note\n${REFERENCE}` });
       await cg.sync();

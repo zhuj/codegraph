@@ -65,7 +65,9 @@ describe('workspace background resync rate', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(sync).toHaveBeenCalledTimes(1);
     expect(sync).toHaveBeenCalledWith(['src/sample.ts']);
-    await vi.advanceTimersByTimeAsync(29_900);
+    await vi.advanceTimersByTimeAsync(599_899);
+    expect(sync).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(sync).toHaveBeenCalledTimes(2);
     expect(sync).toHaveBeenLastCalledWith(undefined);
   });

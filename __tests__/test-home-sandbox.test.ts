@@ -13,7 +13,7 @@ import { claudeTarget } from '../src/installer/targets/claude';
 import { getRegistryDir } from '../src/mcp/daemon-registry';
 import setupHomeSandboxRun from './global-setup-home-sandbox';
 
-const tmpRoot = fs.realpathSync(os.tmpdir());
+const tmpRoot = fs.realpathSync(path.dirname(inject('homeSandboxRegistry')));
 const under = (p: string, dir: string): boolean => path.resolve(p).startsWith(dir + path.sep);
 /** The sandbox home — asserted to be one, so the checks below can't pass on a real home. */
 function sandboxHome(): string {
@@ -25,7 +25,8 @@ function sandboxHome(): string {
 describe('test home sandbox', () => {
   it('os.homedir() is a throwaway dir under the temp root, not the real home', () => {
     const home = sandboxHome();
-    expect(path.basename(home)).toMatch(/^codegraph-test-home-/);
+    expect(path.basename(home)).toMatch(/^cg-/);
+    expect(fs.realpathSync(os.tmpdir())).toBe(home);
     // The account's profile dir, which ignores HOME / USERPROFILE.
     expect(home).not.toBe(os.userInfo().homedir);
   });

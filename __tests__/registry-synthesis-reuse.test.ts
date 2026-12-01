@@ -39,12 +39,22 @@ describe('object-registry synthesis input reuse', () => {
     queries.insertNodes(nodes);
   };
 
+  const putDispatch = (source: string): void => {
+    const file = 'dispatch.ts';
+    const fileNode = { ...fn(file, file, 1, 6, `file:${file}`), kind: 'file' as const };
+    put(file, source, [fileNode, fn('invoke', file, 2, 5)]);
+    // The emitter requires a scoped handler, not a same-name function in an
+    // unrelated file. Supply the reference the resolver would have persisted.
+    queries.insertEdge({ source: fileNode.id, target: 'handleA', kind: 'references', line: 6,
+      metadata: { fnRef: true, refName: 'handleA' } });
+  };
+
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'cg-registry-synth-'));
     db = DatabaseConnection.initialize(join(root, 'index.db'));
     queries = new QueryBuilder(db.getDb());
-    put('dispatch.ts', dispatch, [fn('invoke', 'dispatch.ts', 2, 5)]);
     put('handlers.ts', handlers, [fn('handleA', 'handlers.ts', 1), fn('handleB', 'handlers.ts', 2)]);
+    putDispatch(dispatch);
   });
 
   afterEach(() => {
@@ -85,7 +95,7 @@ describe('object-registry synthesis input reuse', () => {
     const cache = new synthesis.RegistryInputCache();
     await run(cache);
     const edited = dispatch.replace("bus.emit('run');", '                ').replace('handleB', 'missing');
-    put('dispatch.ts', edited, [fn('invoke', 'dispatch.ts', 2, 5)]);
+    putDispatch(edited);
 
     const warm = await run(cache);
 

@@ -40,7 +40,8 @@ afterEach(async () => {
 
 /** An indexed project whose functions call each other, so explore has something to say. */
 async function indexedProject(): Promise<string> {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-hookd-')));
+  // The trust tests need the real in-project socket, not the long-path fallback.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'd-')));
   cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(
     path.join(root, 'orders.ts'),

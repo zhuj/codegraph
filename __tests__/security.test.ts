@@ -862,8 +862,8 @@ describe('MCP default project in a sensitive folder', () => {
 
     // Ordinary workspaces retain cwd too; their indexed descendants remain
     // available through an explicit projectPath rather than implicit adoption.
-    const okOne = await workspace(path.join(state.tmp, 'elsewhere', 'one'), ['only']);
-    const okTwo = await workspace(path.join(state.tmp, 'elsewhere', 'two'), ['a', 'b']);
+    const okOne = await workspace(path.join(state.home, 'elsewhere', 'one'), ['only']);
+    const okTwo = await workspace(path.join(state.home, 'elsewhere', 'two'), ['a', 'b']);
     expect(resolveServerRoot(okOne)).toMatchObject({ workspaceRoot: okOne, root: null, viaSubScan: false, candidates: [], refusal: null });
     expect(resolveServerRoot(okTwo)).toMatchObject({ workspaceRoot: okTwo, root: null, viaSubScan: false, candidates: [], refusal: null });
   }, 60_000);

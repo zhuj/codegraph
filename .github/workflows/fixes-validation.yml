@@ -35,10 +35,15 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - name: Ported fixes and upstream compatibility regressions
         shell: bash
+        env:
+          CODEGRAPH_TEST_BUN: bun
         run: >-
           npx --no-install vitest run --project engine --maxWorkers=2
           __tests__/progress-activity.test.ts
@@ -106,3 +111,10 @@ jobs:
           __tests__/serve-no-telemetry.test.ts
           __tests__/windows-powershell-module-path.test.ts
           __tests__/workspace-registration.test.ts
+          __tests__/mcp-workspace-registration.test.ts
+          __tests__/workspace-config-editor.test.ts
+          __tests__/bundle-launcher.test.ts
+          __tests__/bun-runtime.test.ts
+          __tests__/install-sh-prune.test.ts
+          __tests__/install-ps1-version.test.ts
+          __tests__/upgrade.test.ts
