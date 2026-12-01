@@ -55,6 +55,9 @@ a bundle requires the target platform or emulation.
     install.sh (detect arch, pull the `.zip` from Releases, add to PATH).
 4. **Homebrew / Scoop** — TODO (tap + cask pointing at the Release archives).
 
+Bundled launchers ignore the working directory's `.env` files; set CodeGraph
+options in the invoking process's environment to opt in explicitly.
+
 ## Release pipeline
 
 For the first update from a standalone Node-based Windows bundle, rerun the

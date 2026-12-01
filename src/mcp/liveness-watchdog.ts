@@ -122,7 +122,7 @@ export interface WatchdogHandle {
 }
 
 /**
- * The watchdog child body, run via `node -e`. Inlined as a string (not a
+ * The watchdog child body, run via the runtime's `-e`. Inlined as a string (not a
  * shipped `.js`) so there is no dist-vs-src path to resolve — it runs
  * identically under `tsx` in tests and under the bundle in production. Reads its
  * target pid + timeout from argv; an MSG built once at startup (the child is
@@ -257,9 +257,11 @@ function spawnWatchdogChild(timeoutMs: number, checkMs: number, capMs: number, p
     // No execArgv inheritance (unlike Worker), so the child carries none of our
     // V8 flags — it runs no WASM and needs none. stderr inherits the parent's
     // fd 2 so the kill notice lands wherever the parent logs (daemon.log).
+    // Bun must not pick up a .env from the child's temporary working directory.
+    const runtimeFlags = process.versions.bun === undefined ? [] : ['--no-env-file'];
     child = spawn(
       process.execPath,
-      ['-e', CHILD_SOURCE, String(process.pid), String(timeoutMs), String(capMs), ...paths],
+      [...runtimeFlags, '-e', CHILD_SOURCE, String(process.pid), String(timeoutMs), String(capMs), ...paths],
       {
         stdio: ['pipe', 'ignore', 'inherit'],
         windowsHide: true,

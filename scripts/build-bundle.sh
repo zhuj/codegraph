@@ -157,9 +157,10 @@ else
 fi
 
 # 4. Vendored Bun + launchers, without Node/V8 flags.
+# Do not let Bun turn a project's .env entries into operator opt-ins.
 if [ "$OSFAM" = "win32" ]; then
   cp "$BUN_BIN" "$STAGE/bun.exe"
-  printf '@"%%~dp0..\\bun.exe" "%%~dp0..\\lib\\dist\\bin\\codegraph.js" %%*\r\n' \
+  printf '@"%%~dp0..\\bun.exe" --no-env-file "%%~dp0..\\lib\\dist\\bin\\codegraph.js" %%*\r\n' \
     > "$STAGE/bin/codegraph.cmd"
   # Git Bash (including Claude Code hooks) does not resolve .cmd via PATHEXT.
   cat > "$STAGE/bin/codegraph" <<'LAUNCH'
@@ -172,7 +173,7 @@ JS="$DIR/lib/dist/bin/codegraph.js"
 if command -v cygpath >/dev/null 2>&1; then JS="$(cygpath -w "$JS")"; fi
 # Preserve an inherited CODEGRAPH_HOST_PPID; do not replace it with MSYS's
 # $PPID, which is not a native Windows PID usable by the orphan watchdog.
-exec "$DIR/bun.exe" "$JS" "$@"
+exec "$DIR/bun.exe" --no-env-file "$JS" "$@"
 LAUNCH
   chmod +x "$STAGE/bin/codegraph"
 else
@@ -196,7 +197,7 @@ DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
 # an already-threaded value (the npm shim sets the true host pid) wins.
 CODEGRAPH_HOST_PPID="${CODEGRAPH_HOST_PPID:-$PPID}"
 export CODEGRAPH_HOST_PPID
-exec "$DIR/bun" "$DIR/lib/dist/bin/codegraph.js" "$@"
+exec "$DIR/bun" --no-env-file "$DIR/lib/dist/bin/codegraph.js" "$@"
 LAUNCH
   chmod +x "$STAGE/bin/codegraph"
 fi

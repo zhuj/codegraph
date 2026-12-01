@@ -5,9 +5,9 @@
  * through a small better-sqlite3-shaped interface so the rest of the codebase
  * is storage-agnostic.
  *
- * CodeGraph ships with a bundled Node runtime, so `node:sqlite` (real SQLite,
- * with WAL + FTS5) is always available — there is no native build step and no
- * wasm fallback. When run from source instead, it requires Node >= 22.5.
+ * The bundled Bun runtime provides the `node:sqlite` API. When run from
+ * source on Node, the built-in module needs Node >= 22.5. Both use real
+ * SQLite with WAL and FTS5; there is no native build step or Wasm fallback.
  */
 
 import { loadNodeSqlite } from './node-sqlite';
