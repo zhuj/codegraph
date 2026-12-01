@@ -128,7 +128,10 @@ function Resolve-CodeGraphVersion([string]$Pinned, [string]$Repository, [string]
   if (-not $version) { throw 'codegraph: could not resolve the latest version from GitHub; set CODEGRAPH_VERSION (e.g. v1.6.2) and run the installer again.' }
   # Release tags are vX.Y.Z; accept a bare X.Y.Z too.
   $version = "$version".Trim()
-  if ($version -notmatch '^v') { $version = "v$version" }
+  if ($version -cnotmatch '^v') { $version = "v$version" }
+  if ($version -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$') {
+    throw 'codegraph: invalid release version; expected X.Y.Z or vX.Y.Z.'
+  }
   $version
 }
 # <<< Resolve-CodeGraphVersion

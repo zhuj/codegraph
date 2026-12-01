@@ -66,6 +66,24 @@ describe.skipIf(process.platform === 'win32')('install.sh version prune (#1074)'
     fs.rmSync(installDir, { recursive: true, force: true });
   });
 
+  it.each(['v1.1.4/preview', '1.1.4 trailing', '1.1.4\nv1.1.5'])(
+    'rejects malformed pin %j before download or pruning', (version) => {
+      const current = seedVersion(installDir, 'v1.1.3');
+      const bin = path.join(installDir, 'bin');
+      const curl = path.join(bin, 'curl');
+      fs.mkdirSync(bin);
+      fs.writeFileSync(curl, '#!/bin/sh\necho unexpected-download >&2\nexit 99\n', { mode: 0o700 });
+      const result = spawnSync('sh', [INSTALL_SH], { encoding: 'utf8', env: {
+        ...process.env, CODEGRAPH_INSTALL_DIR: installDir, CODEGRAPH_VERSION: version,
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
+      } });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(/invalid release version/i);
+      expect(result.stderr).not.toContain('unexpected-download');
+      expect(fs.existsSync(path.join(current, 'bin', 'codegraph'))).toBe(true);
+    },
+  );
+
   it('removes older version dirs and keeps only the just-installed one', () => {
     seedVersion(installDir, 'v1.1.2');
     seedVersion(installDir, 'v1.1.3');

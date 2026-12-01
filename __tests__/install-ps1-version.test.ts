@@ -129,4 +129,12 @@ describe.runIf(process.platform === 'win32')('install.ps1 resolves the version t
     expect((await resolveVersion(' 1.6.2 ')).stdout).toBe('v1.6.2');
     expect(hits).toEqual([]);
   }, 60_000);
+
+  it('rejects a malformed pin without contacting GitHub', async () => {
+    const r = await resolveVersion('1.6.2/preview');
+    expect(r.code).not.toBe(0);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toMatch(/invalid release version/i);
+    expect(hits).toEqual([]);
+  }, 60_000);
 });

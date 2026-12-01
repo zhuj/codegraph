@@ -131,7 +131,8 @@ describe('the environment and scripts Windows PowerShell is started with (#3436)
     // Write-Host's text is written a second time, to stderr, as a record.
     expect(upgrade).not.toContain('Write-Host');
     expect(upgrade).toContain('[Console]::Out.WriteLine("Downloading $url")');
-    expect(upgrade).toContain('[Console]::Out.WriteLine("Installed CodeGraph v1.2.3 to $dest")');
+    expect(upgrade).toContain("$version='v1.2.3'");
+    expect(upgrade).toContain('[Console]::Out.WriteLine("Installed CodeGraph $version to $dest")');
   });
 });
 

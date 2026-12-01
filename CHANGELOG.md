@@ -42,6 +42,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Anonymous telemetry and automatic update checks now require explicit opt-in, and the installer defaults to declining optional external interactions.
 - The stdio MCP server keeps its local IPC transport without exposing auxiliary TCP or HTTP ports.
 - Standalone Bun bundles ignore a checkout’s `.env` file, so local project settings cannot grant consent for network activity.
+- Install and upgrade commands reject malformed release versions before downloading or changing an installation.
 
 ## [1.6.7] - 2026-11-30
 
