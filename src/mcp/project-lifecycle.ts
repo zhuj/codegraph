@@ -214,8 +214,9 @@ async function activate(root: string, project: Project): Promise<void> {
     // Direct writers have no socket; the periodic retry takes over on their exit.
     if (writer.existing?.mode === 'daemon') {
       for (const candidate of getDaemonSocketCandidates(root)) {
-        const socket = await connectWithHello(candidate);
-        // A daemon of another version, older or not, is left to the project's own launchers.
+        // The status call is an internal sync probe, not user activity. Send it
+        // only after the daemon proves that this session vetoes telemetry.
+        const socket = await connectWithHello(candidate, undefined, undefined, true);
         if (!socket || typeof socket === 'string') continue;
         if (project.refs === 0) { socket.destroy(); return; }
         project.socket = socket;
@@ -226,8 +227,8 @@ async function activate(root: string, project: Project): Promise<void> {
         return;
       }
     }
-    // A direct owner cannot accept RPC, but advertises completion in writer.pid.
-    // Wait for its startup reconcile too; legacy writers have no readiness flag.
+    // Without a usable daemon socket, wait for the owner to advertise startup
+    // reconcile completion in writer.pid. Legacy writers may have no readiness flag.
     const deadline = Date.now() + 30_000;
     while (project.refs > 0 && writer.existing?.ready === false && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 25));

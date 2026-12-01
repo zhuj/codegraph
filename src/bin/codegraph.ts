@@ -2607,7 +2607,7 @@ program
   .option('-p, --path <path>', 'Project path (optional for MCP mode, uses rootUri from client)')
   .option('--mcp', 'Run as MCP server (stdio transport)')
   .option('--no-watch', 'Disable the file watcher (no auto-sync; useful on slow filesystems like WSL2 /mnt drives)')
-  .option('--no-telemetry', 'Send no usage telemetry from this server (same as CODEGRAPH_TELEMETRY=0)')
+  .option('--no-telemetry', 'Do not record usage telemetry for this MCP session')
   .action(async (options: { path?: string; mcp?: boolean; watch?: boolean; telemetry?: boolean }) => {
     // Preserve the start path for registration; MCP selects its workspace.
     const projectPath = options.path ? path.resolve(options.path) : undefined;
@@ -2616,11 +2616,6 @@ program
     // the same env-var chokepoint the watcher and MCP server already honor.
     if (options.watch === false) {
       process.env.CODEGRAPH_NO_WATCH = '1';
-    }
-    // Same for --no-telemetry (#1908): telemetry reads CODEGRAPH_TELEMETRY on
-    // every check, and a daemon this server spawns inherits the env.
-    if (options.telemetry === false) {
-      process.env.CODEGRAPH_TELEMETRY = '0';
     }
 
     try {
@@ -2644,7 +2639,7 @@ program
         // Start MCP server - it handles initialization lazily based on rootUri from client
         const { MCPServer } = await import('../mcp/index');
         const server = new MCPServer(projectPath);
-        await server.start();
+        await server.start({ noTelemetry: options.telemetry === false });
         // Server will run until terminated
       } else {
         // Default: show info about MCP mode.

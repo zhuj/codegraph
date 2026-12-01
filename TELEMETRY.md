@@ -38,11 +38,15 @@ export DO_NOT_TRACK=1          # the cross-tool standard — always honored
 ```
 
 For one MCP server entry, add `--no-telemetry` to its arguments
-(`"args": ["serve", "--mcp", "--no-telemetry"]`). It works like
-`CODEGRAPH_TELEMETRY=0` for that server and for the background daemon it starts.
-A daemon that is already running for the project, started by a server without
-the flag, keeps its own setting until it exits; `codegraph telemetry off` covers
-every process.
+(`"args": ["serve", "--mcp", "--no-telemetry"]`). That session opts out even
+when it attaches to a shared daemon that is already running with telemetry enabled.
+`CODEGRAPH_TELEMETRY=0` and `DO_NOT_TRACK=1` also apply to that shell's MCP sessions.
+The launcher checks current consent locally when a tool call completes; shared
+MCP calls are not recorded by the daemon. A shell-only opt-in stays with that
+launcher. If the daemon cannot confirm that it will not record the session, the
+launcher serves it locally when safe. A modern writer lock permits read-only
+fallback; a live legacy PID-only lock still prevents fallback.
+Restart an older daemon after upgrading to restore sharing.
 
 `codegraph telemetry status` shows the current state, what decided it, and your machine ID.
 The interactive installer (`codegraph install`) offers a default-off toggle when no choice

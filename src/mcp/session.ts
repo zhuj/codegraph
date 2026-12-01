@@ -189,6 +189,8 @@ export interface MCPSessionOptions {
    * where the project lives.
    */
   explicitProjectPath?: string | null;
+  /** Per-session veto; cannot turn on a daemon's telemetry. */
+  noTelemetry?: boolean;
 }
 
 type SessionRegistration = { kind: 'client-roots' } | { kind: 'selected'; scope: RegistrationScope | null };
@@ -201,6 +203,7 @@ export class MCPSession {
   private clientSupportsRoots = false;
   /** From the initialize handshake — attributes usage rollups to the agent host. */
   private clientInfo: ClientInfo | undefined;
+  private readonly noTelemetry: boolean;
   private rootsAttempted = false;
   private resolvePromise: Promise<void> | null = null;
   private explicitProjectPath: string | null;
@@ -223,6 +226,7 @@ export class MCPSession {
     opts: MCPSessionOptions = {},
   ) {
     this.explicitProjectPath = opts.explicitProjectPath ?? null;
+    this.noTelemetry = opts.noTelemetry === true;
   }
 
   /**
@@ -443,7 +447,9 @@ export class MCPSession {
     this.transport.sendResult(request.id, result);
     // After the reply is on the wire — telemetry must never delay a tool
     // response (in-memory increment only; see src/telemetry).
-    getTelemetry().recordUsage('mcp_tool', toolName, !result.isError, this.clientInfo);
+    if (!this.noTelemetry) {
+      getTelemetry().recordUsage('mcp_tool', toolName, !result.isError, this.clientInfo);
+    }
   }
 
   private async handlePromptExplore(request: JsonRpcRequest): Promise<void> {

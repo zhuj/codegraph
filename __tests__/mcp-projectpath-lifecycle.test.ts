@@ -12,6 +12,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import { spawn, ChildProcess } from 'child_process';
+import { once } from 'events';
 import * as path from 'path';
 import * as os from 'os';
 import CodeGraph from '../src/index';
@@ -122,7 +123,7 @@ describe('MCP explicit projectPath lifecycle (#1835)', { timeout: 30_000 }, () =
    * needs the idle exit enables it with {@link armIdleExit} once it holds a
    * session; the daemon reads the value each time its last client leaves.
    */
-  async function startOwner(mode: 'direct' | 'daemon', slowCatchUp = false): Promise<ChildProcess> {
+  async function startOwner(mode: 'direct' | 'daemon', slowCatchUp = false, telemetry?: 'capable' | 'legacy'): Promise<ChildProcess> {
     const modulePath = path.resolve(__dirname, '../dist/mcp');
     const ownerScript = mode === 'daemon' ? `
       const { Daemon, tryAcquireDaemonLock } = require(process.argv[1] + '/daemon');
@@ -145,6 +146,33 @@ describe('MCP explicit projectPath lifecycle (#1835)', { timeout: 30_000 }, () =
       });
     `;
     const script = `
+      if (process.env.CG_TEST_DAEMON_TELEMETRY) {
+        const { getTelemetry } = require(process.argv[1] + '/../telemetry');
+        const { ToolHandler } = require(process.argv[1] + '/tools');
+        const execute = ToolHandler.prototype.execute;
+        let probes = 0;
+        ToolHandler.prototype.execute = function (name, ...args) {
+          if (name === 'codegraph_status') probes++;
+          return execute.call(this, name, ...args);
+        };
+        if (process.env.CG_TEST_DAEMON_TELEMETRY === 'legacy') {
+          const { Socket } = require('node:net');
+          const write = Socket.prototype.write;
+          Socket.prototype.write = function (chunk, ...rest) {
+            if (typeof chunk === 'string' && chunk.startsWith('{"codegraph":')) {
+              const hello = JSON.parse(chunk);
+              delete hello.sessionTelemetryOptOut;
+              chunk = JSON.stringify(hello) + '\\n';
+            }
+            return write.call(this, chunk, ...rest);
+          };
+        }
+        process.on('message', (message) => {
+          if (message !== 'snapshot-telemetry') return;
+          getTelemetry().persistSync();
+          process.send(probes);
+        });
+      }
       if (process.env.CG_TEST_HOLD_CATCHUP) {
         const CodeGraph = require(process.argv[1] + '/../index').default;
         const sync = CodeGraph.prototype.sync;
@@ -157,7 +185,10 @@ describe('MCP explicit projectPath lifecycle (#1835)', { timeout: 30_000 }, () =
     ` + ownerScript;
     const child = spawn(process.execPath, ['-e', script, modulePath, serviceA], {
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-      env: { ...process.env, CODEGRAPH_NO_DAEMON: mode === 'daemon' ? '0' : '1', CODEGRAPH_QUERY_POOL_SIZE: '0', CG_TEST_HOLD_CATCHUP: slowCatchUp ? '1' : '' },
+      env: { ...process.env, CODEGRAPH_NO_DAEMON: mode === 'daemon' ? '0' : '1', CODEGRAPH_QUERY_POOL_SIZE: '0',
+        CG_TEST_HOLD_CATCHUP: slowCatchUp ? '1' : '', CG_TEST_DAEMON_TELEMETRY: telemetry,
+        ...(telemetry ? { CODEGRAPH_TELEMETRY: '1', CODEGRAPH_TELEMETRY_ENDPOINT: 'about:blank', DO_NOT_TRACK: '0', CODEGRAPH_MCP_TOOLS: 'status' } : {}),
+      },
     });
     children.push(child);
     let stderr = '';
@@ -539,6 +570,36 @@ describe('MCP explicit projectPath lifecycle (#1835)', { timeout: 30_000 }, () =
     fs.writeFileSync(path.join(serviceA, 'src/sample.ts'), 'export function realOwnerExit() {}\n');
     expect(await waitFor(async () => names(serviceA).includes('realOwnerExit'), 10000)).toBe(true);
     expect(opened[0]!.isWatching()).toBe(true);
+  }, 60_000);
+
+  it.each(['capable', 'legacy'] as const)('waits for a %s daemon without recording the internal catch-up probe', async variant => {
+    const cwd = process.cwd();
+    const home = path.join(workspace, 'home');
+    fs.mkdirSync(home);
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    // Both sides use a short relative fallback socket within this fixture.
+    vi.stubEnv('TMPDIR', '.');
+    process.chdir(workspace);
+    try {
+      fs.writeFileSync(path.join(serviceA, 'src/sample.ts'), 'export function privateCatchUp() {}\n');
+      const owner = await startOwner('daemon', true, variant);
+      expect(await search(serviceA, 'privateCatchUp')).toContain('privateCatchUp');
+      expect(names(serviceA)).toEqual(['privateCatchUp']);
+      const reply = once(owner, 'message', { signal: AbortSignal.timeout(10_000) });
+      owner.send('snapshot-telemetry');
+      const queue = path.join(home, '.codegraph', 'telemetry-queue.jsonl');
+      const [probes] = await reply;
+      expect(fs.existsSync(queue) ? fs.readFileSync(queue, 'utf8') : '').not.toContain('"n":"codegraph_status"');
+      expect(probes).toBe(variant === 'capable' ? 1 : 0);
+      if (variant === 'capable') expect(fs.existsSync(path.join(home, '.codegraph', 'telemetry.json'))).toBe(false);
+      expect(opened[0]!.isWatching()).toBe(false);
+      expect(JSON.parse(fs.readFileSync(path.join(serviceA, '.codegraph/writer.pid'), 'utf8')).pid).toBe(owner.pid);
+    } finally {
+      await engine.stop();
+      process.chdir(cwd);
+      vi.unstubAllEnvs();
+    }
   }, 60_000);
 
   it('retains a daemon while either accessing engine remains connected', async () => {

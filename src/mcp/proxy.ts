@@ -22,7 +22,7 @@ import * as fs from 'fs';
 import * as net from 'net';
 import { findNearestCodeGraphRoot } from '../directory';
 import { HOST_PPID_ENV } from '../extraction/wasm-runtime-flags';
-import { DaemonClientHello, DaemonHello, MAX_HELLO_LINE_BYTES } from './daemon';
+import { DaemonClientHello, DaemonHello, MAX_HELLO_LINE_BYTES, daemonSessionProofPath } from './daemon';
 import { daemonKeyPath, daemonProofMatches, newDaemonChallenge, readDaemonKey } from './daemon-proof';
 import { EARLY_PPID } from './early-ppid';
 import { supervisionLostReason } from './ppid-watchdog';
@@ -32,7 +32,7 @@ import { treatStdoutFailureAsShutdown } from './stdout-teardown';
 import { CodeGraphPackageVersion, isOlderRelease } from './version';
 import { SERVER_INFO, PROTOCOL_VERSION, instructionsForClient, initializeWorkspaceHint, toolsForClient, toolCallArguments, TOOL_ARGUMENTS_NOT_OBJECT } from './session';
 import { REGISTRATION_INSTRUCTIONS, SERVER_INSTRUCTIONS } from './server-instructions';
-import { getStaticTools, registrationEnabled } from './tools';
+import { getStaticTools, registrationEnabled, tools } from './tools';
 import { REGISTER_TOOL, REGISTRATION_DISABLED, REGISTRATION_START, registrationError, selectRegistrationScope, type RegistrationScope } from './registration-scope';
 import { ErrorCodes } from './transport';
 import { ExploreSessionState } from './explore-session-state';
@@ -104,6 +104,8 @@ export interface ProxyResult {
   reason?: string;
 }
 
+export type DaemonConnectFailure = 'older-version' | 'version-mismatch' | 'unproven' | 'telemetry-opt-out-unsupported';
+
 /**
  * Attempt to connect to the daemon at `socketPath` and pipe stdio through it.
  *
@@ -150,6 +152,8 @@ export async function runProxy(
  * pipe name anyone can take first), or this user's daemon running with another
  * home folder. The caller serves that session in-process, as for a mismatch,
  * rather than send it tool calls and put its answers in front of the agent.
+ * An authenticated same-version daemon without the requested per-session
+ * telemetry veto returns `'telemetry-opt-out-unsupported'` before any MCP bytes.
  * Unlike {@link runProxy} it does NOT pipe — the caller owns the socket. Used by
  * the local-handshake proxy's background connect. `helloTimeoutMs` bounds the
  * wait for the hello, and again for the proof, so a caller with a deadline can
@@ -159,7 +163,8 @@ export async function connectWithHello(
   socketPath: string,
   expectedVersion: string = CodeGraphPackageVersion,
   helloTimeoutMs: number = DAEMON_HELLO_TIMEOUT_MS,
-): Promise<net.Socket | 'older-version' | 'version-mismatch' | 'unproven' | null> {
+  noTelemetry = false,
+): Promise<net.Socket | DaemonConnectFailure | null> {
   if (process.platform !== 'win32' && !fs.existsSync(socketPath)) return null;
   const socket = net.createConnection(socketPath);
   socket.setEncoding('utf8');
@@ -192,17 +197,22 @@ export async function connectWithHello(
   }
   // Before any byte of the session, the daemon proves it holds this user's key.
   const challenge = newDaemonChallenge();
-  sendClientHello(socket, challenge);
+  const requestVeto = noTelemetry && hello.sessionTelemetryOptOut === 1;
+  sendClientHello(socket, challenge, requestVeto);
   const proof = await readProofLine(socket, helloTimeoutMs).catch(() => undefined);
   // Read once the proof is in: the daemon answering the first challenge makes the key.
   const key = proof === undefined ? null : readDaemonKey();
-  if (!key || !daemonProofMatches(key, challenge, socketPath, proof)) {
+  if (!key || !daemonProofMatches(key, challenge, daemonSessionProofPath(socketPath, requestVeto), proof)) {
     socket.destroy();
     process.stderr.write(
       `[CodeGraph MCP] The daemon on ${socketPath} could not prove it runs as this user ` +
       `(with the key in ${daemonKeyPath()}); serving this session in-process.\n`
     );
     return 'unproven';
+  }
+  if (noTelemetry && !requestVeto) {
+    socket.destroy();
+    return 'telemetry-opt-out-unsupported';
   }
   logAttachedDaemon(socketPath, hello);
   return socket;
@@ -217,17 +227,19 @@ export async function connectWithHello(
  * socket-close lifecycle). `hostPid` mirrors the PPID watchdog: the threaded
  * host pid if set, else our own parent (the host, on a no-relaunch bundle).
  */
-function sendClientHello(socket: net.Socket, challenge?: string): void {
+function sendClientHello(socket: net.Socket, challenge: string, noTelemetry: boolean): void {
   const clientHello: DaemonClientHello = {
     codegraph_client: 1,
     pid: process.pid,
     hostPid: parseHostPpid(process.env[HOST_PPID_ENV]) ?? EARLY_PPID,
-    ...(challenge !== undefined ? { challenge } : {}),
+    challenge,
+    ...(noTelemetry ? { noTelemetry: true } : {}),
   };
   try { socket.write(JSON.stringify(clientHello) + '\n'); } catch { /* best-effort */ }
 }
 
 type JsonRpc = Record<string, unknown>;
+const TELEMETRY_TOOL_NAMES = new Set(tools.map(tool => tool.name));
 
 /** Dependencies the local-handshake proxy needs, injected by MCPServer (which
  *  owns the daemon-spawn machinery and the engine factory). */
@@ -244,6 +256,10 @@ export interface LocalHandshakeDeps {
   root: string;
   /** Original path selected by the launcher, before it resolved to the shared root. */
   startPath?: string;
+  /** The launcher's local veto also applies to the in-process fallback. */
+  noTelemetry?: boolean;
+  /** Count responses locally (using this shell's consent) when the daemon has a veto. */
+  recordDaemonUsage?: boolean;
 }
 
 /**
@@ -278,9 +294,8 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
   let registrationSelected = false;
   // The host's clientInfo from initialize, kept as MCPSession keeps it. It picks
   // the tool names the local handshake says (#1267), and attributes telemetry
-  // for the in-process fallback only — calls routed to the daemon are counted
-  // by the daemon's own session (which receives the forwarded initialize,
-  // clientInfo included), never double-counted here.
+  // for locally counted calls. The daemon counts its own calls only when the
+  // launcher can delegate consent to it, never double-counting them here.
   let clientInfo: ClientInfo | undefined;
   const pending: string[] = [];            // client lines buffered until the daemon resolves
   let engine: MCPEngine | null = null;
@@ -299,7 +314,7 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
   // If the daemon dies mid-session (#662 — e.g. an MCP host SIGTERM's it when a
   // new session starts), these would otherwise hang forever; we re-serve them
   // in-process so the host always gets a reply.
-  const inflight = new Map<unknown, { line: string; registration: boolean }>();
+  const inflight = new Map<unknown, { line: string; registration: boolean; toolName?: string }>();
   const isRegistration = (msg: JsonRpc): boolean => msg.method === 'tools/call' &&
     (msg.params as { name?: unknown } | undefined)?.name === REGISTER_TOOL;
   // Explore call history for the ONE host connection this proxy serves (CG-17).
@@ -334,7 +349,10 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
     try {
       const m = JSON.parse(line) as JsonRpc;
       if (m && m.id !== undefined && typeof m.method === 'string' && m.method !== 'initialize') {
-        inflight.set(m.id, { line, registration: isRegistration(m) });
+        const name = m.method === 'tools/call' ? (m.params as { name?: unknown } | undefined)?.name : undefined;
+        const toolName = deps.recordDaemonUsage && typeof name === 'string' && TELEMETRY_TOOL_NAMES.has(name)
+          ? name : undefined;
+        inflight.set(m.id, { line, registration: isRegistration(m), toolName });
       }
     } catch { /* unparseable — nothing we could re-serve anyway */ }
   };
@@ -410,7 +428,9 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
           ? await local.executeRegistration(args, registrationScope)
           : await local.getToolHandler().execute(params.name, args, exploreSession, indexVersionWarnings);
         writeClient({ jsonrpc: '2.0', id, result });
-        getTelemetry().recordUsage('mcp_tool', params.name, !result.isError, clientInfo);
+        if (!deps.noTelemetry && TELEMETRY_TOOL_NAMES.has(params.name)) {
+          getTelemetry().recordUsage('mcp_tool', params.name, !result.isError, clientInfo);
+        }
       } catch (err) {
         writeClient({ jsonrpc: '2.0', id, error: { code: -32603, message: err instanceof Error ? err.message : String(err) } });
       }
@@ -589,14 +609,20 @@ export async function runLocalHandshakeProxy(deps: LocalHandshakeDeps): Promise<
         let resp: JsonRpc | null = null;
         try { resp = JSON.parse(line) as JsonRpc; } catch { /* not JSON — relay verbatim */ }
         if (process.env.CODEGRAPH_MCP_DEBUG) process.stderr.write(`[mcp-debug] daemon->proxy ${line.slice(0, 80)}\n`);
+        let toolName: string | undefined;
         if (resp && resp.id !== undefined && ('result' in resp || 'error' in resp)) {
-          recordDaemonWarning(inflight.get(resp.id)?.line, resp);
+          const call = inflight.get(resp.id);
+          recordDaemonWarning(call?.line, resp);
+          toolName = call?.toolName;
           inflight.delete(resp.id); // answered — no longer in flight
           // Suppress the daemon's reply to the initialize we forwarded to prime it
           // (the client already got the local handshake response).
           if (clientInitId !== undefined && resp.id === clientInitId) continue;
         }
         writeClient(line);
+        if (toolName && resp?.result && typeof resp.result === 'object') {
+          getTelemetry().recordUsage('mcp_tool', toolName, !(resp.result as { isError?: boolean }).isError, clientInfo);
+        }
       }
     });
     // The daemon going away does NOT end the session (#662). An MCP host can
