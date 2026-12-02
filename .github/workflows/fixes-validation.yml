@@ -82,6 +82,7 @@ jobs:
           __tests__/watcher-replaced-db.test.ts
           __tests__/wsl-shared-index.test.ts
           __tests__/security.test.ts
+          __tests__/unsafe-index-root.test.ts
           __tests__/lazy-engine.test.ts
           __tests__/local-only-gitignore.test.ts
           __tests__/mcp-projectpath-file.test.ts

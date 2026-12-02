@@ -80,7 +80,9 @@ function checkForwarding(bundle: string) {
   expect(output.args).toEqual(args);
   expect(output.flags).toEqual([]);
   expect(output.host).toBe('12345');
-  expect(fs.realpathSync(output.exe)).toBe(fs.realpathSync(path.join(bundle, windows ? 'bun.exe' : 'bun')));
+  // Bun expands Windows 8.3 paths; native realpath compares the same on-disk
+  // executable even when os.tmpdir() uses a short alias such as RUNNER~1.
+  expect(fs.realpathSync.native(output.exe)).toBe(fs.realpathSync.native(path.join(bundle, windows ? 'bun.exe' : 'bun')));
 }
 
 afterEach(() => {
@@ -217,9 +219,20 @@ describe('bundled Bun integrity (#2780)', () => {
     const archive = `${dist}.zip`;
     const arg = (n: number) => windows ? `$(cygpath -u "$${n}")` : `$${n}`;
     const pack = windows
-      ? spawnSync('powershell.exe', ['-NoProfile', '-Command',
-          'Compress-Archive -LiteralPath $env:FIXTURE_DIR -DestinationPath $env:FIXTURE_ZIP'], {
-          encoding: 'utf8', env: { ...env, FIXTURE_DIR: path.join(site, dist), FIXTURE_ZIP: path.join(site, archive) },
+      ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::Open($env:FIXTURE_ZIP, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+  [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $env:FIXTURE_FILE, $env:FIXTURE_ENTRY) | Out-Null
+} finally { $zip.Dispose() }
+`], {
+          // Official Bun ZIPs use forward slashes. Windows Compress-Archive
+          // writes backslashes, which makes Git Bash unzip warn and exit 1.
+          encoding: 'utf8', env: {
+            ...env, FIXTURE_FILE: path.join(site, dist, runtime),
+            FIXTURE_ZIP: path.join(site, archive), FIXTURE_ENTRY: `${dist}/${runtime}`,
+          },
         })
       : shell('set -eu\ncd "$1"\nzip -qr "$2" "$3"', [site, archive, dist]);
     expect(pack.status, pack.stderr).toBe(0);

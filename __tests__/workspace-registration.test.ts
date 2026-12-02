@@ -53,7 +53,7 @@ describe('workspace registration', () => {
     .flatMap(({ node }) => graph.getCallers(node.id).map((caller) => caller.node.name));
 
   beforeEach(() => {
-    temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-workspace-register-')));
+    temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-workspace-register-')));
     vi.stubEnv('HOME', temp);
     vi.stubEnv('USERPROFILE', temp);
     root = path.join(temp, 'workspace');

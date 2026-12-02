@@ -30,7 +30,7 @@ describe('explicit MCP workspace registration', () => {
   let base: string;
   const stopClients: Array<() => Promise<void>> = [];
 
-  beforeEach(() => { base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-mcp-register-'))); });
+  beforeEach(() => { base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-mcp-register-'))); });
   afterEach(async () => {
     try {
       while (stopClients.length) await stopClients.pop()?.();

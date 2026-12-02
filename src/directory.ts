@@ -264,10 +264,15 @@ function probeSchema(dbPath: string): 'schema' | 'no-schema' | 'not-sqlite' | 'u
  */
 export function unsafeIndexRootReason(projectRoot: string): string | null {
   const resolve = (p: string): string => {
+    const absolute = path.resolve(p);
     try {
-      return fs.realpathSync(path.resolve(p));
+      // Match the native spelling used by registration, including Windows
+      // short names when HOME/USERPROFILE and the requested root differ.
+      return fs.realpathSync.native(absolute);
     } catch {
-      return path.resolve(p);
+      // Some volumes reject the native call but support the JS realpath.
+      // Keep following links there before falling back to the lexical path.
+      try { return fs.realpathSync(absolute); } catch { return absolute; }
     }
   };
   const resolved = resolve(projectRoot);
