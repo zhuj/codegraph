@@ -229,6 +229,8 @@ describe('codegraph_explore output respects the adaptive budget', () => {
       const text = result.content?.[0]?.text ?? '';
       expect(text).toContain('advisory only, NOT a quota');
       expect(text).toContain('extra calls are never rejected or rate-limited');
+      expect(text).toContain('run another codegraph_explore on the uncovered symbols');
+      expect(spy).toHaveBeenCalledTimes(1);
       // The completeness note is on here, so the small tier's check for its
       // absence above still names text the note has.
       expect(text).toContain('is included above');
@@ -236,6 +238,31 @@ describe('codegraph_explore output respects the adaptive budget', () => {
       expect(text).not.toContain('Synthesize once');
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it.each([true, false])('retries inventory once for guidance (retry succeeds: %s)', async (recovers) => {
+    const fail = (): never => { throw new Error('inventory read failed'); };
+    const inventory = vi.spyOn(cg, 'getIndexInventory').mockImplementation(fail);
+    const stats = vi.spyOn(cg, 'getStats');
+    if (recovers) {
+      inventory.mockReturnValue({ fileCount: 1000, hasNodes: true }).mockImplementationOnce(fail);
+    }
+    try {
+      const result = await handler.execute('codegraph_explore', { query: 'src/session.ts method0 helper0', maxFiles: 1 });
+      expect(result.isError).not.toBe(true);
+      const text = result.content[0]?.text ?? '';
+      expect(text).toContain('class Session');
+      if (recovers) {
+        expect(text).toContain('run another codegraph_explore on the uncovered symbols');
+      } else {
+        expect(text).not.toContain('advisory only, NOT a quota');
+      }
+      expect(inventory).toHaveBeenCalledTimes(2);
+      expect(stats).not.toHaveBeenCalled();
+    } finally {
+      inventory.mockRestore();
+      stats.mockRestore();
     }
   });
 

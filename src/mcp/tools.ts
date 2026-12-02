@@ -4605,30 +4605,32 @@ export class ToolHandler {
     }
   }
 
-  private async handleExplore(args: Record<string, unknown>, namedSizing = true): Promise<ToolResult> {
+  private async handleExplore(
+    args: Record<string, unknown>,
+    fallback?: {
+      graph: CodeGraph;
+      inventory: ReturnType<CodeGraph['getIndexInventory']> | undefined;
+      advisoryFileCount?: number | null;
+    },
+  ): Promise<ToolResult> {
     const rawQuery = this.validateString(args.query, 'query');
     if (typeof rawQuery !== 'string') return rawQuery;
     // One normalization point so the flow-builder, relevance search, and
     // ranking all see the same canonical spelling (Erlang `mod:fn/arity`).
     const query = normalizeQuerySpelling(rawQuery);
 
-    const cg = this.getCodeGraph(args.projectPath as string | undefined);
+    const cg = fallback?.graph ?? this.getCodeGraph(args.projectPath as string | undefined);
     const projectRoot = cg.getProjectRoot();
 
-    // Resolve adaptive output budget from project size. Falls back to the
-    // largest-tier defaults if the inventory isn't available.
-    let budget: ExploreOutputBudget;
-    let indexedFileCount = -1;
-    let hasIndexedNodes = true;
-    try {
-      const inventory = cg.getIndexInventory();
-      indexedFileCount = inventory.fileCount;
-      hasIndexedNodes = inventory.hasNodes;
-      budget = getExploreOutputBudget(indexedFileCount);
-    } catch {
-      budget = getExploreOutputBudget(Infinity);
+    // Both render passes in one request use the same inventory and budget tier.
+    const plan = fallback ?? { graph: cg, inventory: undefined };
+    if (!fallback) {
+      try { plan.inventory = cg.getIndexInventory(); }
+      catch { /* the largest tier preserves the answer when inventory is unavailable */ }
     }
-    budget = cappedExploreBudget(budget, process.env.CODEGRAPH_EXPLORE_MAX_CHARS);
+    const indexedFileCount = plan.inventory?.fileCount ?? -1;
+    const hasIndexedNodes = plan.inventory?.hasNodes ?? true;
+    let budget = cappedExploreBudget(getExploreOutputBudget(plan.inventory?.fileCount ?? Infinity), process.env.CODEGRAPH_EXPLORE_MAX_CHARS);
     let maxFiles = clamp((args.maxFiles as number) || budget.defaultMaxFiles, 1, 20);
 
     // File paths named in the query become PINNED files: guaranteed admission,
@@ -4700,7 +4702,7 @@ export class ToolHandler {
     let anchors: NamedSymbolAnchors | null = null;
     if (
       pinnedFiles.length === 0 && unresolvedPathSpans.length === 0 && lineAnchors.length === 0
-      && namedSizing && process.env.CODEGRAPH_EXPLORE_NAMED_SIZING !== '0'
+      && !fallback && process.env.CODEGRAPH_EXPLORE_NAMED_SIZING !== '0'
     ) {
       try {
         anchors = namedSymbolAnchors(cg, matchQuery);
@@ -8245,9 +8247,16 @@ export class ToolHandler {
     // grep + Read (which costs more tokens). The server never rejects or
     // rate-limits extra explore calls, and the note says so explicitly.
     let budgetBlock: string[] = [];
-    if (budget.includeBudgetNote && indexedFileCount >= 0) {
-      const callBudget = getExploreBudget(indexedFileCount);
-      budgetBlock = ['', `> **Exploration guidance — advisory only, NOT a quota: this project (~${indexedFileCount.toLocaleString()} files indexed) is usually covered in ≈${callBudget} focused explore calls, and extra calls are never rejected or rate-limited.** If the response above does not fully cover your question, run another \`codegraph_explore\` on the uncovered symbols — it is cheaper and more complete than Read. Only stop exploring when the response actually covers the flow you asked about.`];
+    if (budget.includeBudgetNote) {
+      if (plan.advisoryFileCount === undefined) {
+        try { plan.advisoryFileCount = plan.inventory?.fileCount ?? cg.getIndexInventory().fileCount; }
+        catch { plan.advisoryFileCount = null; }
+      }
+      const fileCount = plan.advisoryFileCount;
+      if (fileCount !== null) {
+        const callBudget = getExploreBudget(fileCount);
+        budgetBlock = ['', `> **Exploration guidance — advisory only, NOT a quota: this project (~${fileCount.toLocaleString()} files indexed) is usually covered in ≈${callBudget} focused explore calls, and extra calls are never rejected or rate-limited.** If the response above does not fully cover your question, run another codegraph_explore on the uncovered symbols — it is cheaper and more complete than Read. Only stop exploring when the response actually covers the flow you asked about.`];
+      }
     }
 
     // FIT THE EPILOGUE (CG-26). Before this, the epilogue was emitted whole and
@@ -8398,7 +8407,7 @@ export class ToolHandler {
       const held = [...heldByFile].map(([path, ranges]) => ({ path, ranges }));
       const mine = namedSymbolsShown(shownDefs, [...emittedFiles, ...held]);
       if (mine.size < new Set(shownDefs.map((def) => def.name)).size) {
-        const general = await this.handleExplore(args, false);
+        const general = await this.handleExplore(args, plan);
         const theirs = namedSymbolsShown(shownDefs, [...(general[EXPLORE_EMISSION_KEY]?.files ?? []), ...held]);
         const generalShowsMore = [...theirs].some((name) => !mine.has(name));
         if (generalShowsMore) return general;

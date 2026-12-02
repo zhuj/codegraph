@@ -17,7 +17,7 @@
  * matched by those names alone and sized to the code they stand for. Any other
  * query is answered exactly as before.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -603,9 +603,20 @@ describe('a named symbol is never lost to the sizing', () => {
     // Showing all eight costs what eight definitions cost, and no more than the tier allows.
     expect(text.length).toBeLessThanOrEqual(getExploreOutputBudget(p!.cg.getStats().fileCount).maxOutputChars + 2500);
     // A file count the caller passes is the caller's to keep.
-    const result = await new ToolHandler(p!.cg).execute('codegraph_explore', { query, maxFiles: 2 });
-    const two = result.content?.[0]?.text ?? '';
-    expect(PARTS.filter((name) => two.includes(`export interface ${name} {`)).length).toBeLessThanOrEqual(2);
+    const inventory = vi.spyOn(p!.cg, 'getIndexInventory');
+    const stats = vi.spyOn(p!.cg, 'getStats');
+    try {
+      const result = await new ToolHandler(p!.cg).execute('codegraph_explore', { query, maxFiles: 2 });
+      const two = result.content?.[0]?.text ?? '';
+      expect(PARTS.filter((name) => two.includes(`export interface ${name} {`))).toHaveLength(2);
+      // The named answer cannot show all eight files, so it checks general
+      // rendering. Neither pass needs full stats or a second inventory read.
+      expect(inventory).toHaveBeenCalledTimes(1);
+      expect(stats).not.toHaveBeenCalled();
+    } finally {
+      inventory.mockRestore();
+      stats.mockRestore();
+    }
   });
 
   it('still leaves a query with no name written like code to the general answer', async () => {
