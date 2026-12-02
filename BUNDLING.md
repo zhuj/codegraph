@@ -24,9 +24,14 @@ Targets: `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `win32-x64`,
 `win32-arm64`. Unix targets produce `.tar.gz` (shell launcher); Windows produces
 `.zip` (`bun.exe` + a `.cmd` launcher).
 
+Omit the target to build for the current host's platform and architecture.
+Pass a target explicitly to package for another platform.
+
 ```bash
+scripts/build-bundle.sh                      # -> bundle for the current host
 scripts/build-bundle.sh linux-x64            # -> release/codegraph-linux-x64.tar.gz
 scripts/build-bundle.sh win32-x64            # -> release/codegraph-win32-x64.zip
+scripts/build-bundle.sh "" 1.4.5              # current host with a pinned Bun version
 ```
 
 The Bun runtime comes from the official Bun release selected by the script's

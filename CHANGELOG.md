@@ -15,6 +15,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### New Features
 
 - Standalone bundles now include Bun, and the compiled library also runs under Bun 1.4.4 or later.
+- Building a standalone bundle uses the current platform and architecture when no target is specified.
 - Animated indexing and sync progress shows the current directory in brackets without redrawing for every file or directory change.
 - Dynamic-dispatch linking reuses bounded source-line offsets and avoids unnecessary language scans and large temporary edge arrays.
 - Large workspace updates show which Go, interface, or C/C++ linking pass is running and when the results are being saved.

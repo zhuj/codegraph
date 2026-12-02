@@ -9,9 +9,10 @@
 # installs from package-lock.json, and the target Bun is never run here.
 #
 # Usage:
-#   scripts/build-bundle.sh <target> [bun-version]
+#   scripts/build-bundle.sh [target] [bun-version]
 #     target:        darwin-arm64 | darwin-x64 | linux-x64 | linux-arm64
 #                  | win32-x64 | win32-arm64
+#                    (default: current host platform and architecture)
 #     bun-version:   e.g. 1.4.5 (default below; pin for reproducible builds)
 #   CODEGRAPH_BUN_CACHE_DIR overrides the ZIP cache (default: .tmp/bun-downloads).
 #   Every build still fetches the published checksums before unpacking.
@@ -21,7 +22,19 @@
 #   windows: release/codegraph-<target>.zip      (launchers: bin/codegraph + .cmd)
 set -euo pipefail
 
-TARGET="${1:?usage: build-bundle.sh <target> [bun-version]}"
+TARGET="${1:-}"
+if [ -z "$TARGET" ]; then
+  BUNDLE_HOST="$(uname -s)-$(uname -m)"
+  case "$BUNDLE_HOST" in
+    Linux-x86_64|Linux-amd64) TARGET="linux-x64" ;;
+    Linux-aarch64|Linux-arm64) TARGET="linux-arm64" ;;
+    Darwin-arm64) TARGET="darwin-arm64" ;;
+    Darwin-x86_64) TARGET="darwin-x64" ;;
+    MINGW*-x86_64|MSYS*-x86_64) TARGET="win32-x64" ;;
+    MINGW*-aarch64|MSYS*-aarch64) TARGET="win32-arm64" ;;
+    *) echo "[bundle] error: unsupported host ${BUNDLE_HOST}; pass an explicit target" >&2; exit 1 ;;
+  esac
+fi
 # Keep the workflow's host Bun pin in sync with this bundled runtime default.
 BUN_VERSION="${2:-1.4.5}"
 BUN_VERSION="${BUN_VERSION#v}"
