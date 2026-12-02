@@ -50,7 +50,8 @@ describe('git sync hooks', () => {
       const file = path.join(repo, '.git', 'hooks', hook);
       expect(fs.existsSync(file)).toBe(true);
       const body = fs.readFileSync(file, 'utf8');
-      expect(body).toContain('codegraph sync');
+      expect(body).toContain('codegraph sync ');
+      expect(body).toContain(' --background --quiet');
       expect(body).toContain('command -v codegraph'); // no-op when not on PATH
       expect(isExecutable(file)).toBe(true);
     }
@@ -183,7 +184,7 @@ describe('git sync hooks — project roots and existing hooks', () => {
     // git runs hooks from the top of the work tree
     const calls = runHookWithFakeCodegraph(hookFile(), repo);
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain(`args=sync ${sub}`);
+    expect(calls[0]).toContain(`args=sync ${sub} --background --quiet`);
   });
 
   it('keeps one block per project root, and removes only its own', () => {
@@ -237,6 +238,23 @@ describe('git sync hooks — project roots and existing hooks', () => {
     installGitSyncHook(repo, ['post-commit']);
     const body = fs.readFileSync(hookFile(), 'utf8');
     expect(body.split('# >>> codegraph sync hook >>>').length - 1).toBe(1);
+  });
+
+  it.runIf(process.platform === 'win32')('matches an existing root across Windows case and namespace spellings', () => {
+    installGitSyncHook(repo, ['post-commit']);
+    const original = fs.readFileSync(hookFile(), 'utf8');
+    // Earlier versions recorded the caller's spelling, so a changed case in
+    // an existing marker must not create a second block or prevent removal.
+    const alternate = path.toNamespacedPath(repo.toUpperCase());
+    fs.writeFileSync(hookFile(), original.replace(/^# codegraph-root: .*$/m,
+      `# codegraph-root: ${alternate.split(path.sep).join('/')}`));
+
+    expect(isSyncHookInstalled(repo, ['post-commit'])).toBe(true);
+    expect(isSyncHookInstalled(repo.toUpperCase(), ['post-commit'])).toBe(true);
+    installGitSyncHook(repo, ['post-commit']);
+    expect(fs.readFileSync(hookFile(), 'utf8').split('# >>> codegraph sync hook >>>').length - 1).toBe(1);
+    expect(removeGitSyncHook(repo.toLowerCase(), ['post-commit']).installed).toEqual(['post-commit']);
+    expect(fs.existsSync(hookFile())).toBe(false);
   });
 
   it('leaves a hook written in another language untouched', () => {

@@ -27,6 +27,7 @@ import * as os from 'os';
 import CodeGraph from '../src/index';
 import { ToolHandler } from '../src/mcp/tools';
 import { __emitWatchEventForTests, __setFsWatchForTests } from '../src/sync/watcher';
+import { editWorkspaceConfig } from '../src/workspace-config';
 
 function waitFor(condition: () => boolean, timeoutMs = 2000, intervalMs = 25): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -159,6 +160,9 @@ describe('MCP staleness banner', () => {
   });
 
   it('drops the banner once the sync completes and clears the pending entry', async () => {
+    // New workspaces explicitly configure a ten-minute background rate. Keep
+    // automatic indexing enabled while making this completion fixture prompt.
+    editWorkspaceConfig(testDir, current => ({ background: { ...current.background, intervalSeconds: 1 } }));
     cg.watch({ debounceMs: 200, inertForTests: true });
     await cg.waitUntilWatcherReady();
 
@@ -167,7 +171,7 @@ describe('MCP staleness banner', () => {
       'export function alphaOnly() { return 7; }\n',
     );
     __emitWatchEventForTests(testDir, 'src/alpha-only.ts');
-    // Wait through debounce (200ms) + sync; pendingFiles drains back to empty.
+    // Wait through the configured automatic batch + sync; pendingFiles drains.
     await waitFor(() => cg.getPendingFiles().length === 0, 3000);
 
     const res = await handler.execute('codegraph_search', { query: 'alphaOnly' });

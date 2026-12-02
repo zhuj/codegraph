@@ -10,7 +10,7 @@ import { referenceNameTail, MEMBER_TAIL_SQL, MODULE_PARKED_SQL } from './referen
 /**
  * Current schema version
  */
-export const CURRENT_SCHEMA_VERSION = 17;
+export const CURRENT_SCHEMA_VERSION = 18;
 
 /**
  * Migration definition
@@ -19,6 +19,45 @@ interface Migration {
   version: number;
   description: string;
   up: (db: SqliteDatabase) => void;
+}
+
+/** Shared by upstream v17 and the repair for the custom v17 schema. */
+function ensureObjectMembersSchema(db: SqliteDatabase): void {
+  // DDL only, instant on a database of any size. The table starts EMPTY on
+  // a migrated database: its rows are written with the nodes they belong
+  // to, so a full index fills it and a sync fills it for the files it
+  // re-reads. Until then a search finds what it found before. Keep the
+  // definitions in lockstep with schema.sql.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS object_members (
+      id INTEGER PRIMARY KEY,
+      owner TEXT NOT NULL UNIQUE,
+      lines TEXT NOT NULL,
+      names TEXT NOT NULL,
+      FOREIGN KEY (owner) REFERENCES nodes(id) ON DELETE CASCADE
+    );
+  `);
+  // The text index over it, where this build of SQLite has FTS5 (#1532).
+  // Without it the names are stored and no search reads them.
+  try {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS object_members_fts USING fts5(
+        names,
+        content='object_members',
+        content_rowid='id',
+        detail=none,
+        columnsize=0
+      );
+      CREATE TRIGGER IF NOT EXISTS object_members_ai AFTER INSERT ON object_members BEGIN
+        INSERT INTO object_members_fts(rowid, names) VALUES (NEW.id, NEW.names);
+      END;
+      CREATE TRIGGER IF NOT EXISTS object_members_ad AFTER DELETE ON object_members BEGIN
+        INSERT INTO object_members_fts(object_members_fts, rowid, names) VALUES ('delete', OLD.id, OLD.names);
+      END;
+    `);
+  } catch {
+    // No FTS5 in this build.
+  }
 }
 
 /**
@@ -318,42 +357,21 @@ const migrations: Migration[] = [
   {
     version: 17,
     description: 'Add object_members: the names of object-literal members that have no node, for search by name (#3408)',
+    up: ensureObjectMembersSchema,
+  },
+  {
+    version: 18,
+    description: 'Reconcile custom schema 17: bulk extraction inputs, Python paths, and object-member search',
     up: (db) => {
-      // DDL only, instant on a database of any size. The table starts EMPTY on
-      // a migrated database: its rows are written with the nodes they belong
-      // to, so a full index fills it and a sync fills it for the files it
-      // re-reads. Until then a search finds what it found before. Keep the
-      // definitions in lockstep with schema.sql.
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS object_members (
-          id INTEGER PRIMARY KEY,
-          owner TEXT NOT NULL UNIQUE,
-          lines TEXT NOT NULL,
-          names TEXT NOT NULL,
-          FOREIGN KEY (owner) REFERENCES nodes(id) ON DELETE CASCADE
-        );
-      `);
-      // The text index over it, where this build of SQLite has FTS5 (#1532).
-      // Without it the names are stored and no search reads them.
-      try {
-        db.exec(`
-          CREATE VIRTUAL TABLE IF NOT EXISTS object_members_fts USING fts5(
-            names,
-            content='object_members',
-            content_rowid='id',
-            detail=none,
-            columnsize=0
-          );
-          CREATE TRIGGER IF NOT EXISTS object_members_ai AFTER INSERT ON object_members BEGIN
-            INSERT INTO object_members_fts(rowid, names) VALUES (NEW.id, NEW.names);
-          END;
-          CREATE TRIGGER IF NOT EXISTS object_members_ad AFTER DELETE ON object_members BEGIN
-            INSERT INTO object_members_fts(object_members_fts, rowid, names) VALUES ('delete', OLD.id, OLD.names);
-          END;
-        `);
-      } catch {
-        // No FTS5 in this build.
+      // The custom branch used v17 for bulk inputs, while upstream used it
+      // for object members. Either history can arrive here, so repair both
+      // shapes without rewriting migration history or existing graph rows.
+      ensureObjectMembersSchema(db);
+      const columns = db.prepare('PRAGMA table_info(files)').all() as Array<{ name: string }>;
+      if (!columns.some(({ name }) => name === 'bulk_extraction_inputs')) {
+        db.exec('ALTER TABLE files ADD COLUMN bulk_extraction_inputs TEXT');
       }
+      db.exec("CREATE INDEX IF NOT EXISTS idx_files_python_path ON files(path) WHERE path GLOB '*.py'");
     },
   },
 ];

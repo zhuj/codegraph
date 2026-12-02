@@ -14,8 +14,8 @@
  * Design mirrors {@link ../mcp/query-pool} (idle-list dispatch, lazy growth,
  * throttled cold-starts, crash recovery), with parse-specific behaviour:
  *   - per-worker recycle: WASM linear memory grows but never shrinks, so each
- *     worker is torn down and replaced after `recycleInterval` parses to reclaim
- *     its heap — the same reason the old single worker recycled.
+ *     worker is torn down after `recycleInterval` parses to reclaim its heap.
+ *     Queued work starts a replacement when it needs one.
  *   - reject, don't retry: a parse that crashes or times out its worker REJECTS
  *     (with a message the orchestrator's retry pass recognises) rather than being
  *     silently requeued — the orchestrator owns the smarter two-stage retry
@@ -27,6 +27,7 @@
  * the default is capped and the env var lets constrained machines dial it down.
  */
 
+import { workerActivity, invalidateWorkerActivity, type WorkerActivity } from '../progress-activity';
 import { Worker } from 'worker_threads';
 import type { Language, ExtractionResult } from '../types';
 import { DEFAULT_PARSE_TIMEOUT_MS, resolveParseBudgetMs } from './parse-budget';
@@ -213,6 +214,8 @@ export interface ParseWorkerPoolOptions {
 
 export class ParseWorkerPool {
   private idle: ParsePoolWorker[] = [];
+  private activitySlots = new Map<ParsePoolWorker, number>();
+  private activityHandles = new Map<ParsePoolWorker, WorkerActivity>();
   private queue: ParseJob[] = [];
   private inflight = new Map<ParsePoolWorker, ParseJob>();
   private workers = new Set<ParsePoolWorker>();
@@ -324,6 +327,9 @@ export class ParseWorkerPool {
       this.totalCrashes++; // counts toward the circuit breaker
       return;
     }
+    let slot = 1;
+    while ([...this.activitySlots.values()].includes(slot)) slot++;
+    this.activitySlots.set(w, slot);
     this.workers.add(w);
     this.pending.add(w);
     this.parseCounts.set(w, 0);
@@ -376,7 +382,7 @@ export class ParseWorkerPool {
       // Recycle the worker once it's done enough parses to have grown its WASM
       // heap; otherwise return it to the idle set for the next job.
       if ((this.parseCounts.get(w) ?? 0) >= this.recycleInterval) {
-        this.recycle(w);
+        this.retire(w);
       } else {
         this.idle.push(w);
       }
@@ -399,14 +405,12 @@ export class ParseWorkerPool {
     this.drain();
   }
 
-  /** Tear down a worker that has hit its recycle threshold and replace it. Not a
-   *  crash, so it doesn't count against the budget. */
-  private recycle(w: ParsePoolWorker): void {
+  /** Tear down a loaded worker to reclaim its heap without charging the crash budget. */
+  private retire(w: ParsePoolWorker): void {
     this.log(`Recycling worker after ${this.parseCounts.get(w)} parses (heap: ${Math.round(process.memoryUsage().rss / 1024 / 1024)}MB RSS)`);
     this.removeWorker(w);
     // Fire-and-forget: worker.terminate() can hang if WASM is wedged.
     try { void w.terminate(); } catch { /* already gone */ }
-    if (this.healthy && !this.destroyed) this.spawnOne();
   }
 
   /** The worker's grammar load is over: it reported ready, errored or exited. */
@@ -436,6 +440,9 @@ export class ParseWorkerPool {
   }
 
   private removeWorker(w: ParsePoolWorker): void {
+    invalidateWorkerActivity(this.activityHandles.get(w));
+    this.activityHandles.delete(w);
+    this.activitySlots.delete(w);
     this.workers.delete(w);
     this.pending.delete(w);
     this.parseCounts.delete(w);
@@ -451,7 +458,10 @@ export class ParseWorkerPool {
     job.budgetMs = timeoutMs;
     job.timer = setTimeout(() => this.onTimeout(w, job, timeoutMs), timeoutMs);
     job.timer.unref?.();
+    const activity = workerActivity(this.activitySlots.get(w) ?? 1);
+    if (activity) this.activityHandles.set(w, activity);
     w.postMessage({
+      activity,
       type: 'parse',
       id: job.id,
       filePath: job.task.filePath,
@@ -495,9 +505,10 @@ export class ParseWorkerPool {
   }
 
   private drain(): void {
-    // Grow toward maxSize while queued work outstrips workers that are idle OR
-    // already on their way up — throttled so we never cold-start the whole pool
-    // at once.
+    // Grow toward the wanted size only when queued work outstrips idle or
+    // starting workers. After retirement, the estimate can limit growth but
+    // cannot prevent the next queued job from starting a worker: wantedSize()
+    // is always at least one. Throttle concurrent cold starts.
     while (
       this.queue.length > this.idle.length + this.pending.size &&
       this.workers.size < this.wantedSize() &&
@@ -538,7 +549,10 @@ export class ParseWorkerPool {
    * this before its retry pass so crash-on-memory files get the cleanest heap.
    */
   recycleAll(): void {
-    for (const w of [...this.idle]) this.recycle(w);
+    for (const w of [...this.idle]) {
+      this.retire(w);
+      if (this.healthy) this.spawnOne();
+    }
   }
 
   /** Terminate all workers and reject any outstanding parses. */
@@ -546,6 +560,9 @@ export class ParseWorkerPool {
     if (this.destroyed) return;
     this.destroyed = true;
     const ws = [...this.workers];
+    for (const activity of this.activityHandles.values()) invalidateWorkerActivity(activity);
+    this.activityHandles.clear();
+    this.activitySlots.clear();
     this.workers.clear();
     this.pending.clear();
     this.parseCounts.clear();

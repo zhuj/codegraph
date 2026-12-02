@@ -193,6 +193,19 @@ describe('codegraph_explore output respects the adaptive budget', () => {
     expect(text.length).toBeLessThan(smallBudget.maxOutputChars + 500);
   });
 
+  it('does not compute whole-graph statistics to list tools or explore a symbol', async () => {
+    const stats = vi.spyOn(cg, 'getStats');
+    try {
+      expect(handler.getTools().map(tool => tool.name)).toContain('codegraph_explore');
+      const result = await handler.execute('codegraph_explore', { query: 'Session' });
+      expect(result.isError).not.toBe(true);
+      expect(result.content[0]?.text).toContain('class Session');
+      expect(stats).not.toHaveBeenCalled();
+    } finally {
+      stats.mockRestore();
+    }
+  });
+
   it('omits the meta-text gated off for small projects', async () => {
     const result = await handler.execute('codegraph_explore', { query: 'Session method helper' });
     const text = result.content?.[0]?.text ?? '';
@@ -210,7 +223,7 @@ describe('codegraph_explore output respects the adaptive budget', () => {
     // WORDING is what this test pins. Regression guard: quota phrasing
     // ("remaining calls" / "Synthesize once") must never come back — agents
     // read it as a hard cap, stop exploring early, and fall back to grep+Read.
-    const spy = vi.spyOn(cg, 'getStats').mockReturnValue({ fileCount: 1000 } as ReturnType<CodeGraph['getStats']>);
+    const spy = vi.spyOn(cg, 'getIndexInventory').mockReturnValue({ fileCount: 1000, hasNodes: true });
     try {
       const result = await handler.execute('codegraph_explore', { query: 'Session method helper' });
       const text = result.content?.[0]?.text ?? '';

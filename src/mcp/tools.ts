@@ -6,7 +6,7 @@
 
 import type CodeGraph from '../index';
 import type { QueryPool } from './query-pool';
-import { findNearestCodeGraphRoot, isSameIndexRoot } from '../directory';
+import { findNearestCodeGraphRoot, isInitialized, isSameIndexRoot } from '../directory';
 import { WslSharedIndexError } from '../db/wsl-shared-index';
 import { DatabaseOpenError, isDatabaseOpenFailure } from '../db/open-error';
 import type { NodeSqliteUnavailableError } from '../db/node-sqlite';
@@ -52,6 +52,7 @@ import {
   statSync,
 } from 'fs';
 import { clamp, validatePathWithinRoot, validateProjectPath, isConfigLeafNode, CONFIG_LEAF_LANGUAGES } from '../utils';
+import { REGISTER_TOOL, REGISTRATION_DISABLED } from './registration-scope';
 import { guardLabel, guardsForFileSync, siteKey, supportsBranchGuards, warmBranchGuardGrammars } from '../graph/branch-guards';
 import { findDynamicBoundaries, type BoundarySite } from '../graph/dynamic-boundary-report';
 import { countImplementers } from '../graph/type-hierarchy';
@@ -1809,15 +1810,13 @@ const projectPathProperty: PropertySchema = {
 };
 
 /**
- * EVERY codegraph tool is query-only: it reads the pre-built index and never
- * mutates the workspace (indexing is the user's explicit CLI call, never the
- * agent's). Advertising this read-only contract lets clients that gate on it run
+ * Query tools read the pre-built index and never request new enrollment.
+ * Advertising this read-only contract lets clients that gate on it run
  * the tools where a possibly-mutating tool would be blocked — most concretely,
  * Cursor's Ask mode, which rejects any MCP tool lacking `readOnlyHint: true`
  * (issue #1018). `idempotentHint`: a repeated query has no additional effect.
  * `openWorldHint: false`: the domain is the closed local index, not an open
- * external world. Shared so the contract is declared once; a hypothetical
- * mutating tool would simply not reference it.
+ * external world. Registration has its own (mutating) annotations.
  */
 const READ_ONLY_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -1833,7 +1832,8 @@ const READ_ONLY_ANNOTATIONS: ToolAnnotations = {
  * (one call usually answers the whole question), and only use other tools for
  * targeted follow-up queries.
  *
- * All tools support cross-project queries via the optional `projectPath` parameter.
+ * Query tools support cross-project reads via `projectPath`; registration is
+ * limited to the session's workspace.
  */
 export const tools: ToolDefinition[] = [
   {
@@ -2057,6 +2057,20 @@ export const tools: ToolDefinition[] = [
     },
     annotations: READ_ONLY_ANNOTATIONS,
   },
+  {
+    name: REGISTER_TOOL,
+    description: 'Explicitly enroll a directory in the local workspace index, or initialize the selected workspace if it has no index.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectPath: {
+          type: 'string',
+          description: 'Existing directory in the selected workspace (absolute or relative to its root). Omit to use the session starting directory.',
+        },
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 /**
@@ -2137,31 +2151,32 @@ export function describeOmittedDefinitions(nodes: readonly Node[]): string {
   return parts.join(', ');
 }
 
-function withRequiredProjectPath(defs: ToolDefinition[]): ToolDefinition[] {
-  return defs.map((tool) => {
-    if (!tool.inputSchema.properties.projectPath) return tool;
-    const required = tool.inputSchema.required ?? [];
-    if (required.includes('projectPath')) return tool;
-    return {
-      ...tool,
-      inputSchema: { ...tool.inputSchema, required: [...required, 'projectPath'] },
-    };
-  });
+function withRequiredProjectPath(tool: ToolDefinition): ToolDefinition {
+  if (!tool.inputSchema.properties.projectPath) return tool;
+  const required = tool.inputSchema.required ?? [];
+  if (required.includes('projectPath')) return tool;
+  return {
+    ...tool,
+    inputSchema: { ...tool.inputSchema, required: [...required, 'projectPath'] },
+  };
 }
 
-/**
- * Allowlist-filtered tool definitions WITHOUT an engine — the static surface the
- * proxy answers `tools/list` with before any project is open. Mirrors
- * `ToolHandler.getTools()` in the no-CodeGraph case (the dynamic per-repo budget
- * note in a description only adds once `cg` is loaded; the schemas are static).
- */
-export function getStaticTools(): ToolDefinition[] {
+/** An unset or empty allowlist opts in to no additional tools. */
+function toolAllowlist(): Set<string> | null {
   const raw = process.env.CODEGRAPH_MCP_TOOLS;
-  if (!raw || !raw.trim()) {
-    return tools.filter(t => DEFAULT_MCP_TOOLS.has(t.name.replace(/^codegraph_/, '')));
-  }
-  const allow = new Set(raw.split(',').map(s => s.trim().replace(/^codegraph_/, '')).filter(Boolean));
-  return allow.size ? tools.filter(t => allow.has(t.name.replace(/^codegraph_/, ''))) : tools;
+  const allow = new Set(raw?.split(',').map(s => s.trim().replace(/^codegraph_/, '')).filter(Boolean));
+  return allow.size ? allow : null;
+}
+
+export function registrationEnabled(): boolean {
+  return toolAllowlist()?.has('register') ?? false;
+}
+
+/** Allowlist-filtered tool definitions before any project opens. */
+export function getStaticTools(hasRegistrationScope?: boolean): ToolDefinition[] {
+  const allow = toolAllowlist() ?? DEFAULT_MCP_TOOLS;
+  return tools.filter(t => allow.has(t.name.replace(/^codegraph_/, '')))
+    .map(t => t.name === REGISTER_TOOL && hasRegistrationScope === false ? withRequiredProjectPath(t) : t);
 }
 
 /**
@@ -2473,25 +2488,9 @@ export class ToolHandler {
     return this.cg !== null;
   }
 
-  /**
-   * Optional allowlist of exposed tools, parsed from the CODEGRAPH_MCP_TOOLS
-   * env var (comma-separated short names, e.g. "trace,search,node,context").
-   * Unset/empty → every tool is exposed. Lets an operator (or an A/B harness)
-   * trim the tool surface without rebuilding the client config; the ablated
-   * tool is then truly absent from ListTools rather than merely denied on call.
-   * Matching is on the short form, so "node" and "codegraph_node" both work.
-   */
-  private toolAllowlist(): Set<string> | null {
-    const raw = process.env.CODEGRAPH_MCP_TOOLS;
-    if (!raw || !raw.trim()) return null;
-    const short = (s: string) => s.trim().replace(/^codegraph_/, '');
-    const set = new Set(raw.split(',').map(short).filter(Boolean));
-    return set.size ? set : null;
-  }
-
   /** Whether a tool name passes the CODEGRAPH_MCP_TOOLS allowlist (if any). */
   private isToolAllowed(name: string): boolean {
-    const allow = this.toolAllowlist();
+    const allow = toolAllowlist();
     return !allow || allow.has(name.replace(/^codegraph_/, ''));
   }
 
@@ -2504,7 +2503,7 @@ export class ToolHandler {
    */
   private isToolServed(name: string): boolean {
     const short = name.replace(/^codegraph_/, '');
-    const allow = this.toolAllowlist();
+    const allow = toolAllowlist();
     return allow ? allow.has(short) : DEFAULT_MCP_TOOLS.has(short);
   }
 
@@ -2514,17 +2513,12 @@ export class ToolHandler {
    * scaled to the number of indexed files. Honors the CODEGRAPH_MCP_TOOLS
    * allowlist so a trimmed surface is reflected in ListTools.
    */
-  getTools(): ToolDefinition[] {
-    const allow = this.toolAllowlist();
-    // No explicit allowlist → the default 4-tool surface (see
-    // DEFAULT_MCP_TOOLS for the evidence). An allowlist replaces the
-    // default entirely, so any defined tool can be re-enabled.
-    let visible = allow
-      ? tools.filter(t => allow.has(t.name.replace(/^codegraph_/, '')))
-      : tools.filter(t => DEFAULT_MCP_TOOLS.has(t.name.replace(/^codegraph_/, '')));
+  getTools(opts: { hasRegistrationScope?: boolean; readOnly?: boolean } = {}): ToolDefinition[] {
+    let visible = getStaticTools();
+    if (opts.readOnly) visible = visible.filter(t => t.name !== REGISTER_TOOL);
     // No default project loaded → no-root-index case (#993): a gateway server
     // started outside any repo, or a monorepo root whose indexes live in
-    // sub-projects. With nothing to fall back to, EVERY call needs an explicit
+    // sub-projects. With nothing to fall back to, query calls need an explicit
     // projectPath, so mark it required in the schema — a high-salience nudge the
     // agent acts on, where SERVER_INSTRUCTIONS_NO_ROOT_INDEX's prose alone
     // wasn't enough (the reporter had to add an AGENTS.md note). `this.cg` is
@@ -2532,11 +2526,14 @@ export class ToolHandler {
     // null here means "genuinely no default", not a startup race. When a default
     // IS open we leave projectPath optional (below): a bare call falls back to
     // it, exactly as in the common single-project launch.
-    if (!this.cg) return withRequiredProjectPath(visible);
+    const noDefault = !this.cg;
+    visible = visible.map(t => (t.name === REGISTER_TOOL ? !opts.hasRegistrationScope : noDefault)
+      ? withRequiredProjectPath(t) : t);
+    if (!this.cg) return visible;
 
     try {
-      const stats = this.cg.getStats();
-      const budget = getExploreBudget(stats.fileCount);
+      const { fileCount } = this.cg.getIndexInventory();
+      const budget = getExploreBudget(fileCount);
 
       // Tiny-repo tool gating: on projects under TINY_REPO_FILE_THRESHOLD
       // files, only expose the core trio (search, node, explore) — one
@@ -2570,7 +2567,7 @@ export class ToolHandler {
       // The gate trims only the default surface. An explicit
       // CODEGRAPH_MCP_TOOLS allowlist is the operator's choice and wins on
       // any repo size, so every tool it names stays listed (#3462).
-      if (!allow && stats.fileCount < TINY_REPO_FILE_THRESHOLD) {
+      if (!toolAllowlist() && fileCount < TINY_REPO_FILE_THRESHOLD) {
         visible = visible.filter(t => TINY_REPO_CORE_TOOLS.has(t.name));
       }
 
@@ -2578,7 +2575,7 @@ export class ToolHandler {
         if (tool.name === 'codegraph_explore') {
           return {
             ...tool,
-            description: `${tool.description} Exploration guidance — advisory only, NOT a quota: ~${budget} focused calls usually cover this project (${stats.fileCount.toLocaleString()} files indexed), and extra calls are never rejected or rate-limited.`,
+            description: `${tool.description} Exploration guidance — advisory only, NOT a quota: ~${budget} focused calls usually cover this project (${fileCount.toLocaleString()} files indexed), and extra calls are never rejected or rate-limited.`,
           };
         }
         return tool;
@@ -2655,10 +2652,11 @@ export class ToolHandler {
     // `/private/tmp`) must share one connection and one watcher (#1835).
     const canonicalRoot = resolvedRoot ? canonicalPath(resolvedRoot) : null;
 
-    if (!resolvedRoot || !canonicalRoot) {
+    if (!resolvedRoot || !canonicalRoot || !isInitialized(resolvedRoot)) {
       throw new NotIndexedError(
-        `The project at ${projectPath} isn't indexed with codegraph (no .codegraph/ directory found ` +
-        'walking up from it), so codegraph cannot query it. Use your built-in tools (Read/Grep/Glob) ' +
+        `The project at ${projectPath} isn't indexed with codegraph (` +
+        (resolvedRoot ? `the nearest workspace at ${resolvedRoot} has no initialized index` : 'no .codegraph/ directory found walking up to the home boundary') +
+        '), so codegraph cannot query it. Use your built-in tools (Read/Grep/Glob) ' +
         "for that codebase instead, and don't call codegraph for it again this session. " +
         "Indexing is the user's decision — they can run 'codegraph init' in that project to enable it."
       );
@@ -3223,6 +3221,9 @@ export class ToolHandler {
     indexVersionWarnings?: IndexVersionWarningState,
     opts: ExecuteOptions = {},
   ): Promise<ToolResult> {
+    if (toolName === REGISTER_TOOL) {
+      return this.errorResult(registrationEnabled() ? 'Registration requires an MCP session workspace.' : REGISTRATION_DISABLED);
+    }
     if (this.closing) {
       return opts.startNow ? NOT_STARTED : this.textResult('This MCP session is closing; retry with a connected session.');
     }
@@ -4615,15 +4616,14 @@ export class ToolHandler {
     const projectRoot = cg.getProjectRoot();
 
     // Resolve adaptive output budget from project size. Falls back to the
-    // largest-tier defaults if stats aren't available, which preserves
-    // pre-#185 behavior for callers that hit the rare stats failure.
+    // largest-tier defaults if the inventory isn't available.
     let budget: ExploreOutputBudget;
     let indexedFileCount = -1;
-    let indexedNodeCount = -1;
+    let hasIndexedNodes = true;
     try {
-      const stats = cg.getStats();
-      indexedFileCount = stats.fileCount;
-      indexedNodeCount = stats.nodeCount;
+      const inventory = cg.getIndexInventory();
+      indexedFileCount = inventory.fileCount;
+      hasIndexedNodes = inventory.hasNodes;
       budget = getExploreOutputBudget(indexedFileCount);
     } catch {
       budget = getExploreOutputBudget(Infinity);
@@ -4885,7 +4885,7 @@ export class ToolHandler {
         ? ` (no indexed file uniquely matches ${unresolvedPathSpans.map((s) => `\`${s}\``).join(', ')})`
         : '';
       let explanation = '\n\nExplore matches symbol/file names and indexed code words lexically, not by meaning.';
-      if (indexedNodeCount === 0) {
+      if (!hasIndexedNodes) {
         explanation += '\nThis project has nothing indexed.';
       } else {
         const miss = cg.getExploreMissDiagnostics(matchQuery);
@@ -8245,14 +8245,9 @@ export class ToolHandler {
     // grep + Read (which costs more tokens). The server never rejects or
     // rate-limits extra explore calls, and the note says so explicitly.
     let budgetBlock: string[] = [];
-    if (budget.includeBudgetNote) {
-      try {
-        const stats = cg.getStats();
-        const callBudget = getExploreBudget(stats.fileCount);
-        budgetBlock = ['', `> **Exploration guidance — advisory only, NOT a quota: this project (~${stats.fileCount.toLocaleString()} files indexed) is usually covered in ≈${callBudget} focused explore calls, and extra calls are never rejected or rate-limited.** If the response above does not fully cover your question, run another codegraph_explore on the uncovered symbols — it is cheaper and more complete than Read. Only stop exploring when the response actually covers the flow you asked about.`];
-      } catch {
-        // Stats unavailable — skip budget note
-      }
+    if (budget.includeBudgetNote && indexedFileCount >= 0) {
+      const callBudget = getExploreBudget(indexedFileCount);
+      budgetBlock = ['', `> **Exploration guidance — advisory only, NOT a quota: this project (~${indexedFileCount.toLocaleString()} files indexed) is usually covered in ≈${callBudget} focused explore calls, and extra calls are never rejected or rate-limited.** If the response above does not fully cover your question, run another \`codegraph_explore\` on the uncovered symbols — it is cheaper and more complete than Read. Only stop exploring when the response actually covers the flow you asked about.`];
     }
 
     // FIT THE EPILOGUE (CG-26). Before this, the epilogue was emitted whole and

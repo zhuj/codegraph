@@ -21,6 +21,8 @@
  * names like 'error' skipped). All synthesized edges are tagged
  * `provenance:'heuristic'`. See docs/design/callback-edge-synthesis.md.
  */
+import { SourceSlices } from './source-slices';
+import { reportCurrentDirectory } from '../progress-activity';
 import type { Edge, Language, Node, NodeKind } from '../types';
 import type { QueryBuilder } from '../db/queries';
 import type { ResolutionContext } from './types';
@@ -138,17 +140,13 @@ function nuxtComponentName(filePath: string): string | null {
   return out.join('');
 }
 
-// Passes call sliceLines once per node, so splitting the whole file each
-// time is quadratic in a file's node count. Keep the last file's lines.
-let sliceLinesSource: string | null = null;
-let sliceLinesSplit: string[] = [];
-function sliceLines(content: string, startLine?: number, endLine?: number): string | null {
-  if (!startLine || !endLine) return null;
-  if (content !== sliceLinesSource) {
-    sliceLinesSource = content;
-    sliceLinesSplit = content.split('\n');
-  }
-  return sliceLinesSplit.slice(startLine - 1, endLine).join('\n');
+// Per-context, bounded offsets avoid splitting the whole file per method while
+// retaining useful slices across interleaved files. Drop them after synthesis.
+const sourceSlices = new WeakMap<ResolutionContext, SourceSlices>();
+function sliceLines(ctx: ResolutionContext, file: string, content: string, startLine?: number, endLine?: number): string | null {
+  let slices = sourceSlices.get(ctx);
+  if (!slices) { slices = new SourceSlices(); sourceSlices.set(ctx, slices); }
+  return slices.slice(file, content, startLine, endLine);
 }
 
 // `src.slice(0, idx).split('\n').length` per match is quadratic in a file's
@@ -164,10 +162,9 @@ function lineOf(src: string, idx: number): number {
   return lineOfIndex(idx);
 }
 
-/** Forget the last file sliceLines and lineOf keep, once a synthesis run is over. */
-function releaseLineCaches(): void {
-  sliceLinesSource = null;
-  sliceLinesSplit = [];
+/** Forget retained source and line offsets once a synthesis run is over. */
+function releaseLineCaches(ctx: ResolutionContext): void {
+  sourceSlices.delete(ctx);
   lineOfSource = null;
   lineOfIndex = () => 1;
   releaseLineAtTexts();
@@ -192,15 +189,15 @@ function dispatcherField(src: string): string | null {
  * is gigabytes on a symbol-dense project) just to iterate it once is what OOM'd
  * #610. Iterating keeps memory O(1) in the node count.
  */
-function* methodAndFunctionNodes(queries: QueryBuilder): IterableIterator<Node> {
-  yield* queries.iterateNodesByKind('method');
-  yield* queries.iterateNodesByKind('function');
+function* methodAndFunctionNodes(queries: QueryBuilder, languages?: string[]): IterableIterator<Node> {
+  yield* languages ? queries.iterateNodesByKindIn('method', languages) : queries.iterateNodesByKind('method');
+  yield* languages ? queries.iterateNodesByKindIn('function', languages) : queries.iterateNodesByKind('function');
 }
 
 /** Phase 1: field-backed observer channels (registrar/dispatcher share a store). */
 async function fieldChannelEdges(queries: QueryBuilder, ctx: ResolutionContext, onYield: MaybeYield): Promise<Edge[]> {
   const registrars: Array<{ node: Node; field: string }> = [];
-  const dispatchers: Array<{ node: Node; field: string }> = [];
+  const dispatchers = new Map<string, Array<{ node: Node; field: string }>>();
 
   let scanned = 0;
   for (const m of methodAndFunctionNodes(queries)) {
@@ -209,18 +206,25 @@ async function fieldChannelEdges(queries: QueryBuilder, ctx: ResolutionContext, 
     const isDisp = DISPATCHER_NAME.test(m.name);
     if (!isReg && !isDisp) continue;
     const content = ctx.readFile(m.filePath);
-    const src = content && sliceLines(content, m.startLine, m.endLine);
+    const src = content && sliceLines(ctx, m.filePath, content, m.startLine, m.endLine);
     if (!src) continue;
     if (isReg) { const f = registrarField(src); if (f) registrars.push({ node: m, field: f }); }
-    if (isDisp) { const f = dispatcherField(src); if (f) dispatchers.push({ node: m, field: f }); }
+    if (isDisp) {
+      const f = dispatcherField(src);
+      if (f) {
+        const key = `${m.filePath}\0${f}`;
+        const group = dispatchers.get(key) ?? [];
+        group.push({ node: m, field: f });
+        dispatchers.set(key, group);
+      }
+    }
   }
 
   const edges: Edge[] = [];
   const seen = new Set<string>();
   for (const reg of registrars) {
-    const chDispatchers = dispatchers.filter(
-      (d) => d.node.filePath === reg.node.filePath && d.field === reg.field
-    );
+    // Same encounter order as filtering the old array, without O(R × D) work.
+    const chDispatchers = dispatchers.get(`${reg.node.filePath}\0${reg.field}`) ?? [];
     if (chDispatchers.length === 0) continue;
     const argRe = new RegExp(`${escapeRegExp(reg.node.name)}\\s*\\(\\s*(this\\.\\w+|\\w+)\\s*(?=[,)])`);
     let added = 0;
@@ -229,7 +233,8 @@ async function fieldChannelEdges(queries: QueryBuilder, ctx: ResolutionContext, 
       if (!e.line) continue;
       const caller = queries.getNodeById(e.source);
       if (!caller) continue;
-      const line = ctx.readFile(caller.filePath)?.split('\n')[e.line - 1];
+      const callerSource = ctx.readFile(caller.filePath);
+      const line = callerSource && sliceLines(ctx, caller.filePath, callerSource, e.line, e.line);
       const am = line?.match(argRe);
       if (!am) continue;
       // Reuse the resolved value at this registration site: it retains the
@@ -296,11 +301,11 @@ async function closureCollectionEdges(queries: QueryBuilder, ctx: ResolutionCont
   // watchdog on its own (#1091, #1235).
   let scanned = 0;
   let matchTick = 0;
-  for (const m of methodAndFunctionNodes(queries)) {
+  for (const m of methodAndFunctionNodes(queries, [...CC_LANGUAGES])) {
     if ((++scanned & 127) === 0) await onYield();
     if (!CC_LANGUAGES.has(m.language)) continue;
     const content = ctx.readFile(m.filePath);
-    const src = content && sliceLines(content, m.startLine, m.endLine);
+    const src = content && sliceLines(ctx, m.filePath, content, m.startLine, m.endLine);
     if (!src) continue;
     const hasForEach = src.includes('.forEach');
     const hasAppend = src.includes('.append(') || src.includes('.add(') || src.includes('.push(') || src.includes('.insert(');
@@ -396,7 +401,7 @@ async function reactRenderEdges(queries: QueryBuilder, ctx: ResolutionContext, o
       if (added >= MAX_CALLBACKS_PER_CHANNEL) break;
       if (m.id === render.id) continue;
       const content = ctx.readFile(m.filePath);
-      const src = content && sliceLines(content, m.startLine, m.endLine);
+      const src = content && sliceLines(ctx, m.filePath, content, m.startLine, m.endLine);
       if (!src || !SETSTATE_RE.test(src)) continue;
       const key = `${m.id}>${render.id}`;
       if (seen.has(key)) continue;
@@ -437,7 +442,7 @@ async function flutterBuildEdges(queries: QueryBuilder, ctx: ResolutionContext, 
       if (added >= MAX_CALLBACKS_PER_CHANNEL) break;
       if (m.id === build.id) continue;
       const content = ctx.readFile(m.filePath);
-      const src = content && sliceLines(content, m.startLine, m.endLine);
+      const src = content && sliceLines(ctx, m.filePath, content, m.startLine, m.endLine);
       if (!src || !FLUTTER_SETSTATE_RE.test(src)) continue;
       const key = `${m.id}>${build.id}`;
       if (seen.has(key)) continue;
@@ -511,7 +516,7 @@ async function arkuiStateBuildEdges(queries: QueryBuilder, ctx: ResolutionContex
       if (added >= MAX_CALLBACKS_PER_CHANNEL) break;
       if (m.kind !== 'method' || m.id === build.id) continue;
       const content = ctx.readFile(m.filePath);
-      const src = content && sliceLines(content, m.startLine, m.endLine);
+      const src = content && sliceLines(ctx, m.filePath, content, m.startLine, m.endLine);
       if (!src || !mutationRe.test(stripCommentsForRegex(src, 'typescript'))) continue;
       const key = `${m.id}>${build.id}`;
       if (seen.has(key)) continue;
@@ -743,31 +748,33 @@ async function cppOverrideEdges(queries: QueryBuilder, ctx: ResolutionContext, o
       .map((e) => queries.getNodeById(e.target))
       .filter((n): n is Node => !!n && n.kind === 'method');
   const overridable = (m: Node): boolean => cppSpecializationArguments(m, ctx) === null;
-  for (const cls of queries.iterateNodesByKind('class')) {
-    if ((++scanned255 & 63) === 0) await onYield();
-    const subMethods = methodsOf(cls.id).filter((n) => n.language === 'cpp');
-    if (subMethods.length === 0) continue;
-    for (const ext of queries.getOutgoingEdges(cls.id, ['extends'])) {
-      const base = queries.getNodeById(ext.target);
-      if (!base || base.language !== 'cpp' || base.id === cls.id) continue;
-      const baseMethods = new Map(methodsOf(base.id).filter(overridable).map((m) => [m.name, m]));
-      let added = 0;
-      for (const m of subMethods) {
-        if (added >= MAX_CALLBACKS_PER_CHANNEL) break;
-        const bm = baseMethods.get(m.name);
-        if (!bm || bm.id === m.id || !overridable(m)) continue;
-        const key = `${bm.id}>${m.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        edges.push({
-          source: bm.id,
-          target: m.id,
-          kind: 'calls',
-          line: bm.startLine,
-          provenance: 'heuristic',
-          metadata: { synthesizedBy: 'cpp-override', via: m.name, registeredAt: `${m.filePath}:${m.startLine}` },
-        });
-        added++;
+  for (const candidates of queries.iterateOverrideCandidateBatches('cpp')) {
+    await onYield();
+    for (const [classId, supers] of candidates) {
+      if ((++scanned255 & 63) === 0) await onYield();
+      const subMethods = methodsOf(classId).filter((n) => n.language === 'cpp');
+      for (const ext of supers) {
+        const base = queries.getNodeById(ext.target);
+        if (!base || base.language !== 'cpp' || base.id === classId) continue;
+        const baseMethods = new Map(methodsOf(base.id).filter(overridable).map((m) => [m.name, m]));
+        let added = 0;
+        for (const m of subMethods) {
+          if (added >= MAX_CALLBACKS_PER_CHANNEL) break;
+          const bm = baseMethods.get(m.name);
+          if (!bm || bm.id === m.id || !overridable(m)) continue;
+          const key = `${bm.id}>${m.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          edges.push({
+            source: bm.id,
+            target: m.id,
+            kind: 'calls',
+            line: bm.startLine,
+            provenance: 'heuristic',
+            metadata: { synthesizedBy: 'cpp-override', via: m.name, registeredAt: `${m.filePath}:${m.startLine}` },
+          });
+          added++;
+        }
       }
     }
   }
@@ -1354,22 +1361,54 @@ async function goImplementsEdges(queries: QueryBuilder, ctx: ResolutionContext, 
     return true;
   };
 
-  // A type without a method, or an embedded type nothing describes, satisfies
-  // no interface this pass looks at.
-  const candidates: Node[] = [];
-  const candidateMethods = new Map<string, GoMethodNames>();
+  // Only index keys an interface actually needs, and only retain a full list
+  // for interfaces whose requirements are entirely opaque.
+  type Candidate = { readonly type: Node; readonly have: GoMethodNames };
+  const postings = new Map<string, Candidate[]>();
+  const requirements: { readonly iface: Node; readonly want: GoMethodNames }[] = [];
+  const opaqueCandidates: Candidate[] = [];
+  let needsOpaqueCandidates = false;
+  for (const iface of goInterfaces) {
+    if ((requirements.length & 63) === 63) await onYield();
+    const want = methodNames(iface.id);
+    requirements.push({ iface, want });
+    for (const key of want.methods) if (!postings.has(key)) postings.set(key, []);
+    if (want.methods.size === 0 && want.opaque.size > 0) needsOpaqueCandidates = true;
+  }
+
+  // Appending in canonical type order preserves both the cap's winners and
+  // the order in which the opaque fallback sees otherwise covering types.
+  const onlyPosting = postings.size === 1 ? postings.entries().next().value : undefined;
   for (const s of goImplementers) {
     if ((++scanned255 & 63) === 0) await onYield();
     const have = methodNames(s.id);
     if (have.methods.size + have.opaque.size === 0) continue;
-    candidates.push(s);
-    candidateMethods.set(s.id, have);
+    let candidate = needsOpaqueCandidates ? { type: s, have } : undefined;
+    if (candidate) opaqueCandidates.push(candidate);
+    if (onlyPosting) {
+      const [key, posting] = onlyPosting;
+      if (have.methods.has(key)) posting.push(candidate ?? { type: s, have });
+    } else if (postings.size > 0) {
+      for (const key of have.methods) {
+        const posting = postings.get(key);
+        if (posting) posting.push(candidate ??= { type: s, have });
+      }
+    }
   }
 
-  for (const iface of goInterfaces) {
+  const noCandidates: readonly Candidate[] = [];
+  for (const { iface, want } of requirements) {
     if ((++scanned255 & 63) === 0) await onYield();
-    const want = methodNames(iface.id);
     if (want.methods.size + want.opaque.size === 0) continue; // empty interface (`any`) — would match everything
+    let shortest: readonly Candidate[] | undefined;
+    for (const key of want.methods) {
+      const posting = postings.get(key);
+      if (!posting?.length) {
+        shortest = noCandidates;
+        break;
+      }
+      if (!shortest || posting.length < shortest.length) shortest = posting;
+    }
     let added = 0;
     const link = (s: Node): void => {
       const key = `${s.id}>${iface.id}`;
@@ -1396,10 +1435,9 @@ async function goImplementsEdges(queries: QueryBuilder, ctx: ResolutionContext, 
     let wanted: Map<string, Set<string> | null> | undefined;
     let covering = 0;
     let sole: Node | undefined;
-    for (const s of candidates) {
+    for (const { type: s, have } of shortest ?? opaqueCandidates) {
       if (added >= MAX_CALLBACKS_PER_CHANNEL) break;
-      const have = candidateMethods.get(s.id)!;
-      if (!covers(have.methods, want.methods)) continue;
+      if (want.methods.size > 1 && !covers(have.methods, want.methods)) continue;
       if (!wanted) wanted = wantedArities(iface);
       if (!aritiesFit(s.id, wanted) || !typesFit(s, iface)) continue;
       covering++;
@@ -1453,42 +1491,65 @@ async function goCrossFileMethodContainsEdges(queries: QueryBuilder, onYield: Ma
     return i >= 0 ? p.slice(0, i) : '';
   };
 
+  type ReceiverMethod = { readonly method: Node; readonly receiver: string };
+  const BATCH_SIZE = 256;
+  const batch: ReceiverMethod[] = [];
+  let ownerLookups = 0;
+  const attachBatch = async (): Promise<void> => {
+    const incoming = queries.getIncomingEdgesTo(batch.map(({ method }) => method.id), ['contains']);
+    const parents = queries.getNodesByIds([...new Set(incoming.map(e => e.source))]);
+    const attached = new Set<string>();
+    for (const { source, target } of incoming) {
+      const parent = parents.get(source);
+      if (parent && TYPE_KINDS.has(parent.kind)) attached.add(target);
+    }
+
+    // A globally common name can occur in many packages. Decode its rows once
+    // per batch, keeping only the first Go type in each requested directory.
+    const ownersByReceiver = new Map<string, Map<string, Node | undefined>>();
+    const orphans: { readonly method: Node; readonly dir: string; readonly owners: Map<string, Node | undefined> }[] = [];
+    for (const { method, receiver } of batch) {
+      if (attached.has(method.id)) continue;
+      const dir = dirOf(method.filePath);
+      let owners = ownersByReceiver.get(receiver);
+      if (!owners) ownersByReceiver.set(receiver, (owners = new Map()));
+      owners.set(dir, undefined);
+      orphans.push({ method, dir, owners });
+    }
+    for (const [receiver, owners] of ownersByReceiver) {
+      if ((++ownerLookups & 63) === 0) await onYield();
+      let remaining = owners.size;
+      for (const n of queries.getNodesByName(receiver)) {
+        if (n.language !== 'go' || !TYPE_KINDS.has(n.kind)) continue;
+        const dir = dirOf(n.filePath);
+        if (!owners.has(dir) || owners.get(dir)) continue;
+        owners.set(dir, n);
+        if (--remaining === 0) break;
+      }
+    }
+    for (const { method, dir, owners } of orphans) {
+      const owner = owners.get(dir);
+      if (!owner) continue;
+      const key = `${owner.id}>${method.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      edges.push({ source: owner.id, target: method.id, kind: 'contains', line: method.startLine,
+        metadata: { synthesizedBy: 'go-method-contains' } });
+    }
+    batch.length = 0;
+  };
+
   for (const method of queries.iterateNodesByKindIn('method', ['go'])) {
     if ((++scanned255 & 63) === 0) await onYield();
-    // The receiver type is encoded in the method's qualifiedName as `Recv::name`
-    // (extraction sets `${receiverType}::${name}` for receiver methods).
+    // Extraction writes receiver methods as `Recv::name`.
     const qn = method.qualifiedName;
     if (!qn) continue;
     const sep = qn.lastIndexOf('::');
     if (sep <= 0) continue;
-    const receiver = qn.slice(0, sep);
-    if (!receiver) continue;
-
-    // Already attached to its type (same-file case handled at extraction)?
-    const hasTypeParent = queries
-      .getIncomingEdges(method.id, ['contains'])
-      .some((e) => {
-        const src = queries.getNodeById(e.source);
-        return src != null && TYPE_KINDS.has(src.kind);
-      });
-    if (hasTypeParent) continue;
-
-    // Find the receiver type in the SAME directory (= same Go package). Go forbids
-    // duplicate type names within a package, so a same-name same-dir match is
-    // unambiguous; scoping to the directory avoids linking to a same-named type
-    // in another package.
-    const dir = dirOf(method.filePath);
-    const owner = queries
-      .getNodesByName(receiver)
-      .find((n) => n.language === 'go' && TYPE_KINDS.has(n.kind) && dirOf(n.filePath) === dir);
-    if (!owner) continue;
-
-    const key = `${owner.id}>${method.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    edges.push({ source: owner.id, target: method.id, kind: 'contains', line: method.startLine,
-      metadata: { synthesizedBy: 'go-method-contains' } });
+    batch.push({ method, receiver: qn.slice(0, sep) });
+    if (batch.length === BATCH_SIZE) await attachBatch();
   }
+  if (batch.length > 0) await attachBatch();
   return edges;
 }
 
@@ -1737,24 +1798,13 @@ async function interfaceOverrideEdges(queries: QueryBuilder, ctx: ResolutionCont
   // its own.
   const goPromotion = goPromotions(queries, methodsOf);
   const promoted: { cls: Node; methods: Node[]; left: number }[] = [];
-  // Concrete-side kinds vary by language: `class` covers Java / Kotlin /
-  // C# / TS / Swift-classes / Scala-classes; `struct` covers Swift value
-  // types that conform to protocols. Iterate both. A Go defined type
-  // (`type HandlerFunc func(…)`) holds its methods as a struct does, as a
-  // `type_alias`; that kind is walked for Go alone.
-  const concreteKinds = ['class', 'struct', 'union'] as const;
-  const concrete = [
-    ...concreteKinds.map((kind) => () => queries.iterateNodesByKind(kind)),
-    () => queries.iterateNodesByKindIn('type_alias', ['go']),
-  ];
-  for (const nodesOfKind of concrete) {
-  for (const cls of nodesOfKind()) {
+  for (const candidates of queries.iterateOverrideCandidateBatches('interface')) {
+  await onYield();
+  for (const [classId, sups] of candidates) {
     if ((++scanned255 & 63) === 0) await onYield();
-    // A class can only emit here if it HAS a supertype edge — check that
-    // (one edge query) before materializing its methods: most classes in a
-    // typical graph extend/implement nothing and skip in one hop.
-    const sups = queries.getOutgoingEdges(cls.id, ['implements', 'extends']);
-    if (sups.length === 0) continue;
+    const cls = queries.getNodeById(classId);
+    // Unlike a general alias, a Go defined type can hold its own methods.
+    if (!cls || (cls.kind === 'type_alias' && cls.language !== 'go')) continue;
     const implMethods = methodsOf(cls.id).filter((n) => IFACE_OVERRIDE_LANGS.has(n.language));
     // A Go struct that satisfies an interface (a synthesized edge) may do so
     // with promoted methods alone. Its declared `implements` edges are the
@@ -3560,7 +3610,7 @@ async function ginMiddlewareChainEdges(queries: QueryBuilder, ctx: ResolutionCon
   for (const n of queries.iterateNodesByKindIn('method', ['go'])) {
     if ((++scanned255 & 63) === 0) await onYield();
     const content = ctx.readFile(n.filePath);
-    const src = content && sliceLines(content, n.startLine, n.endLine);
+    const src = content && sliceLines(ctx, n.filePath, content, n.startLine, n.endLine);
     if (src && GIN_DISPATCH_RE.test(src)) dispatchers.push(n);
   }
   if (dispatchers.length === 0) return [];                              // not a gin repo — bail
@@ -3730,7 +3780,7 @@ async function reduxThunkEdges(queries: QueryBuilder, ctx: ResolutionContext, on
     // avoids reading every constant's body on a large repo.
     if (!node.signature || !THUNK_DECL_RE.test(node.signature)) continue;
     const content = ctx.readFile(node.filePath);
-    const src = content && sliceLines(content, node.startLine, node.endLine);
+    const src = content && sliceLines(ctx, node.filePath, content, node.startLine, node.endLine);
     if (!src) continue;
     // Thunks are TS/JS-family (same // and /* */ comment syntax); map to a CommentLang.
     const safe = stripCommentsForRegex(src, node.language === 'javascript' || node.language === 'jsx' ? 'javascript' : 'typescript');
@@ -3878,7 +3928,87 @@ function resolveRegistryHandler(ctx: ResolutionContext, name: string, chained: s
   return cands.find((n) => n.kind === 'method') ?? null;
 }
 
-async function objectRegistryEdges(ctx: ResolutionContext, onYield: MaybeYield): Promise<Edge[]> {
+interface RegistrySite {
+  readonly line: number;
+  readonly chained: string | null;
+  readonly registry: { readonly names: readonly string[]; readonly line: number };
+}
+
+/** Only source syntax; no node IDs, name resolution, fan-out or deduplication. */
+function scanRegistrySites(file: string, content: string): readonly RegistrySite[] {
+  // Skip minified/generated bundles (draco, three.min, base64…): their pervasive `h[x](...)`
+  // calls + single-letter `{a:b}` literals are a false-positive minefield. Average line
+  // length is the reliable tell — real source ~30–80, minified in the hundreds/thousands.
+  const newlines = (content.match(/\n/g)?.length ?? 0) + 1;
+  if (content.length / newlines > 200) return [];
+  const safe = stripCommentsForRegex(content, /\.(?:jsx?|mjs|cjs)$/.test(file) ? 'javascript' : 'typescript');
+
+  // Dispatch sites: `(new )?<ref>[<ident-key>]` followed by a call or a chained method.
+  // A quoted-string key (`['save']`) does NOT match — that's a static access, not dispatch.
+  const lineOf = makeLineAt(safe, 1);
+  const dispatches: Array<{ ref: string; line: number; chained: string | null }> = [];
+  for (let dm = nextRegistryDispatch(safe, 0); dm; dm = nextRegistryDispatch(safe, dm.index + dm[0].length)) {
+    const win = safe.slice(dm.index, dm.index + 160);
+    const cm = /\]\s*\([^)]*\)\s*\.\s*([A-Za-z_$][\w$]*)/.exec(win) || /\]\s*\.\s*([A-Za-z_$][\w$]*)/.exec(win);
+    dispatches.push({ ref: dm[1]!, line: lineOf(dm.index), chained: cm ? cm[1]! : null });
+  }
+  if (!dispatches.length) return [];
+  // Normalize a leading `this.` so a class FIELD-INITIALIZER registry (`commands = {…}`)
+  // matches a `this.commands[k]` dispatch, not just the constructor form `this.commands = {…}`.
+  const norm = (r: string) => r.replace(/^this\./, '');
+  const refs = new Set(dispatches.map((d) => norm(d.ref)));
+
+  // Registries: an object literal assigned to a dispatched ref, ≥2 candidate entry names.
+  REGISTRY_ASSIGN_RE.lastIndex = 0;
+  const registries = new Map<string, { names: string[]; line: number }>();
+  let am: RegExpExecArray | null;
+  while ((am = REGISTRY_ASSIGN_RE.exec(safe))) {
+    const lhs = norm(am[1] ?? am[2]!);
+    if (!refs.has(lhs) || registries.has(lhs)) continue;
+    const body = braceBody(safe, am.index + am[0].length - 1);
+    if (!body) continue;
+    const names = registryEntryNames(body); // depth-0 `key: Identifier` entries only
+    if (names.length >= REGISTRY_MIN_ENTRIES) {
+      registries.set(lhs, { names, line: lineOf(am.index) });
+    }
+  }
+  const sites: RegistrySite[] = [];
+  for (const { ref, line, chained } of dispatches) {
+    const registry = registries.get(norm(ref));
+    if (registry) sites.push({ line, chained, registry });
+  }
+  return sites;
+}
+
+/**
+ * Optional, process-local memo for the registry's text scan, including misses.
+ * Path selects the masking dialect, and exact source equality proves reuse:
+ * even a same-size edit is a miss, with no dependence on a stat or DB hash.
+ * Only retain results proportional to bounded admitted text. Once full, leave
+ * the existing entries in place; evicting on every miss thrashes a full scan.
+ */
+export class RegistryInputCache {
+  private readonly entries = new Map<string, { content: string; sites: readonly RegistrySite[] }>();
+  private retainedChars = 0;
+
+  scan(file: string, content: string): readonly RegistrySite[] {
+    const previous = this.entries.get(file);
+    if (previous?.content === content) return previous.sites;
+    if (previous) {
+      this.entries.delete(file);
+      this.retainedChars -= previous.content.length;
+    }
+    const sites = scanRegistrySites(file, content);
+    if (content.length <= 128 * 1024 && this.entries.size < 1024 &&
+        this.retainedChars + content.length <= 4 * 1024 * 1024) {
+      this.entries.set(file, { content, sites });
+      this.retainedChars += content.length;
+    }
+    return sites;
+  }
+}
+
+async function objectRegistryEdges(ctx: ResolutionContext, onYield: MaybeYield, inputs?: RegistryInputCache): Promise<Edge[]> {
   let scannedFiles = 0;
   const edges: Edge[] = [];
   const seen = new Set<string>();
@@ -3890,55 +4020,20 @@ async function objectRegistryEdges(ctx: ResolutionContext, onYield: MaybeYield):
     const content = ctx.readFile(file);
     // Cheap pre-filter: a computed member access BY NAME (`ident[ident`) — the dispatch shape.
     if (!content || !/[\w$]\s*\[\s*[A-Za-z_$]/.test(content)) continue;
-    // Skip minified/generated bundles (draco, three.min, base64…): their pervasive `h[x](...)`
-    // calls + single-letter `{a:b}` literals are a false-positive minefield. Average line
-    // length is the reliable tell — real source ~30–80, minified in the hundreds/thousands.
-    const newlines = (content.match(/\n/g)?.length ?? 0) + 1;
-    if (content.length / newlines > 200) continue;
-    const safe = stripCommentsForRegex(content, /\.(?:jsx?|mjs|cjs)$/.test(file) ? 'javascript' : 'typescript');
+    const sites = inputs?.scan(file, content) ?? scanRegistrySites(file, content);
+    if (!sites.length) continue;
 
-    // 1. Dispatch sites: `(new )?<ref>[<ident-key>]` followed by a call or a chained method.
-    //    A quoted-string key (`['save']`) does NOT match — that's a static access, not dispatch.
-    const lineOf = makeLineAt(safe, 1);
-    const dispatches: Array<{ ref: string; line: number; chained: string | null }> = [];
-    for (let dm = nextRegistryDispatch(safe, 0); dm; dm = nextRegistryDispatch(safe, dm.index + dm[0].length)) {
-      const win = safe.slice(dm.index, dm.index + 160);
-      const cm = /\]\s*\([^)]*\)\s*\.\s*([A-Za-z_$][\w$]*)/.exec(win) || /\]\s*\.\s*([A-Za-z_$][\w$]*)/.exec(win);
-      dispatches.push({ ref: dm[1]!, line: lineOf(dm.index), chained: cm ? cm[1]! : null });
-    }
-    if (!dispatches.length) continue;
-    // Normalize a leading `this.` so a class FIELD-INITIALIZER registry (`commands = {…}`)
-    // matches a `this.commands[k]` dispatch, not just the constructor form `this.commands = {…}`.
-    const norm = (r: string) => r.replace(/^this\./, '');
-    const refs = new Set(dispatches.map((d) => norm(d.ref)));
-
-    // 2. Registries: an object literal assigned to a dispatched ref, ≥2 entries resolving to callables.
-    REGISTRY_ASSIGN_RE.lastIndex = 0;
-    const registries = new Map<string, { names: string[]; line: number }>();
-    let am: RegExpExecArray | null;
-    while ((am = REGISTRY_ASSIGN_RE.exec(safe))) {
-      const lhs = norm(am[1] ?? am[2]!);
-      if (!refs.has(lhs) || registries.has(lhs)) continue;
-      const body = braceBody(safe, am.index + am[0].length - 1);
-      if (!body) continue;
-      const names = registryEntryNames(body); // depth-0 `key: Identifier` entries only
-      if (names.length >= REGISTRY_MIN_ENTRIES) {
-        registries.set(lhs, { names, line: lineOf(am.index) });
-      }
-    }
-    if (!registries.size) continue;
-
-    // 3. Link each dispatcher → each registered handler's callable entry.
+    // Resolve the current graph on every run, even for a cached parse. A
+    // change outside this file can replace a target or open a slot under the
+    // cap; the unchanged registry-order merge still arbitrates duplicate pairs.
     const nodesInFile = ctx.getNodesInFile(file);
-    for (const d of dispatches) {
-      const reg = registries.get(norm(d.ref));
-      if (!reg) continue;
-      const disp = enclosingFn(nodesInFile, d.line);
+    for (const { line, chained, registry } of sites) {
+      const disp = enclosingFn(nodesInFile, line);
       if (!disp) continue;
       let added = 0;
-      for (const name of reg.names) {
+      for (const name of registry.names) {
         if (added >= REGISTRY_FANOUT_CAP) break;
-        const target = resolveRegistryHandler(ctx, name, d.chained);
+        const target = resolveRegistryHandler(ctx, name, chained);
         if (!target || target.id === disp.id) continue;
         const key = `${disp.id}>${target.id}`;
         if (seen.has(key)) continue;
@@ -3947,9 +4042,9 @@ async function objectRegistryEdges(ctx: ResolutionContext, onYield: MaybeYield):
           source: disp.id,
           target: target.id,
           kind: 'calls',
-          line: d.line,
+          line,
           provenance: 'heuristic',
-          metadata: { synthesizedBy: 'object-registry', via: name, registeredAt: `${file}:${reg.line}` },
+          metadata: { synthesizedBy: 'object-registry', via: name, registeredAt: `${file}:${registry.line}` },
         });
         added++;
       }
@@ -4478,6 +4573,22 @@ async function springEventEdges(ctx: ResolutionContext, onYield: MaybeYield): Pr
 // gates above still decide whether anything links to it.
 const MEDIATR_HANDLER_BASE_RE = /(?:IRequestHandler|INotificationHandler)\s*<\s*([A-Za-z_]\w*)/;
 const MEDIATR_DISPATCH_RE = /([A-Za-z_][\w.]*)\s*\.\s*(Send|Publish)\s*\(\s*(new\s+[A-Z]\w*|[A-Za-z_]\w*)/g;
+
+/** The dispatch regex's existence test, without retrying every start in a long receiver token. */
+function hasMediatRDispatchPattern(content: string): boolean {
+  // Both argument alternatives start with [A-Za-z_], and the identifier
+  // alternative needs nothing after that first character for a match.
+  const suffix = /\.\s*(?:Send|Publish)\s*\(\s*[A-Za-z_]/g;
+  for (let m = suffix.exec(content); m; m = suffix.exec(content)) {
+    let i = m.index - 1;
+    while (i >= 0 && /\s/.test(content.charAt(i))) i--;
+    // Reading back through [\w.]*, the first ASCII letter or underscore can
+    // start the receiver. Each matched suffix's `(` bounds the next lookback.
+    while (i >= 0 && /[\d.]/.test(content.charAt(i))) i--;
+    if (/[A-Za-z_]/.test(content.charAt(i))) return true;
+  }
+  return false;
+}
 const MEDIATR_RECEIVER_RE = /(?:mediator|sender|publisher)/i;
 const MEDIATR_CS_EXT = /\.cs$/;
 const MEDIATR_FANOUT_CAP = 80;
@@ -5301,7 +5412,8 @@ export interface SynthPassDef {
     queries: QueryBuilder,
     ctx: ResolutionContext,
     yieldToLoop: MaybeYield,
-    subProgress?: (fraction: number) => void
+    subProgress?: (fraction: number) => void,
+    registryInputs?: RegistryInputCache
   ) => Promise<Edge[]>;
 }
 
@@ -5331,7 +5443,7 @@ export function hasSynthesisPattern(filePath: string, source: string): boolean {
   if (/[\w$]\s*\[\s*[A-Za-z_$]/.test(content) || /\b(?:dispatch|commit)\s*\(/.test(content)) return true;
   const patterns = [THUNK_DECL_RE, CELERY_TASK_DECORATOR_RE, CELERY_DISPATCH_RE,
     SPRING_LISTENER_ANNO_RE, SPRING_APP_LISTENER_RE, SPRING_PUBLISH_RE,
-    MEDIATR_HANDLER_BASE_RE, MEDIATR_DISPATCH_RE, SIDEKIQ_WORKER_RE, SIDEKIQ_DISPATCH_RE,
+    MEDIATR_HANDLER_BASE_RE, SIDEKIQ_WORKER_RE, SIDEKIQ_DISPATCH_RE,
     ERLANG_CALLBACK_DECL_RE, ERLANG_DISPATCH_RE, LARAVEL_DISPATCH_RE, ARKUI_EMITTER_CALL_RE,
     ARKUI_ROUTER_RE];
   for (const re of patterns) {
@@ -5340,10 +5452,13 @@ export function hasSynthesisPattern(filePath: string, source: string): boolean {
     re.lastIndex = 0;
     if (matches) return true;
   }
+  if (hasMediatRDispatchPattern(content)) return true;
   // Field-backed observers use method-name gates rather than fixed call names.
-  return (content.match(/[A-Za-z_$][\w$]*/g) ?? []).some(
-    (name) => REGISTRAR_NAME.test(name) || DISPATCHER_NAME.test(name)
-  );
+  const words = /[A-Za-z_$][\w$]*/g;
+  for (let word = words.exec(content); word; word = words.exec(content)) {
+    if (REGISTRAR_NAME.test(word[0]) || DISPATCHER_NAME.test(word[0])) return true;
+  }
+  return false;
 }
 
 /**
@@ -5355,7 +5470,7 @@ export function hasSynthesisPattern(filePath: string, source: string): boolean {
  */
 export const SYNTH_PASSES: SynthPassDef[] = [
   { name: 'fieldEdges', gate: ALWAYS, run: (q, c, y) => fieldChannelEdges(q, c, y) },
-  { name: 'closureCollEdges', gate: ALWAYS, run: (q, c, y) => closureCollectionEdges(q, c, y) },
+  { name: 'closureCollEdges', gate: (has) => has('swift', 'kotlin'), run: (q, c, y) => closureCollectionEdges(q, c, y) },
   // Cross-tier channels — a client's `fetch('/api/x')` onto its own route,
   // a queue job onto its consumer, a bus / socket event onto its handler.
   // Before the in-process emitter pass: the same (source, target) pair
@@ -5386,7 +5501,7 @@ export const SYNTH_PASSES: SynthPassDef[] = [
   { name: 'kotlinExpectActual', gate: (has) => has('kotlin'), run: (q, _c, y) => kotlinExpectActualEdges(q, y) },
   { name: 'goGrpcEdges', gate: (has) => has('go'), run: (q, _c, y) => goGrpcStubImplEdges(q, y) },
   { name: 'rnEventEdgesList', gate: (has) => has(...JS_FAMILY), run: (_q, c, y) => rnEventEdges(c, y) },
-  { name: 'fabricNativeEdges', gate: ALWAYS, run: (_q, c, y) => fabricNativeImplEdges(c, y) },
+  { name: 'fabricNativeEdges', gate: (has) => has('objc', 'kotlin', 'java', 'cpp'), run: (_q, c, y) => fabricNativeImplEdges(c, y) },
   // Expo module nodes (`expo-module:` ids) are emitted only from .swift/.kt
   // files, and a pair needs BOTH platforms — so without both languages the
   // pass's only collection loop is provably empty (it was streaming every
@@ -5405,7 +5520,7 @@ export const SYNTH_PASSES: SynthPassDef[] = [
   { name: 'thunkEdges', gate: (has) => has(...JS_FAMILY), run: (q, c, y) => reduxThunkEdges(q, c, y) },
   // `export const extname = isWin ? win32.extname : posix.extname` onto each function it can hold.
   { name: 'constAliasEdges', gate: (has) => has(...JS_FAMILY), run: (q, c, y) => constAliasEdges(q, c, y) },
-  { name: 'registryEdges', gate: ALWAYS, run: (_q, c, y) => objectRegistryEdges(c, y) },
+  { name: 'registryEdges', gate: ALWAYS, run: (_q, c, y, _sub, inputs) => objectRegistryEdges(c, y, inputs) },
   { name: 'rtkEdges', gate: (has) => has(...JS_FAMILY), run: (q, c, y) => rtkQueryEdges(q, c, y) },
   { name: 'piniaEdges', gate: (has) => has('vue', ...JS_FAMILY), run: (_q, c, y) => piniaStoreEdges(c, y) },
   { name: 'vuexEdges', gate: (has) => has('vue', ...JS_FAMILY), run: (_q, c, y) => vuexDispatchEdges(c, y) },
@@ -5462,7 +5577,7 @@ function synthPassCostHint(name: string): number {
   return SYNTH_PASS_COST_HINT[name] ?? 0;
 }
 
-/** Fixed non-registry steps: goMethodContains, goImplements, dedupe-merge, insertMergedEdges. */
+/** Fixed non-registry steps: Go containment, Go implements, merge, and persistence. */
 const FIXED_SYNTH_STEPS = 4;
 export const SYNTH_PROGRESS_STEPS = SYNTH_PASSES.length + FIXED_SYNTH_STEPS;
 
@@ -5475,10 +5590,20 @@ function manualMockNodeIds(ctx: ResolutionContext): Set<string> {
   }
   return ids;
 }
+
+export type SynthesisProgress = (done: number, total: number, detail?: string) => void;
+
+const LINKING_DETAILS: Partial<Record<string, string>> = {
+  cppEdges: 'Linking C++ overrides',
+  ifaceEdges: 'Linking interface dispatch',
+  cFnPtrEdges: 'Linking C/C++ function pointers',
+  cppTemplateEdges: 'Linking C++ template dispatch',
+};
+
 export async function synthesizeCallbackEdges(
   queries: QueryBuilder,
   ctx: ResolutionContext,
-  onProgress?: (done: number, total: number) => void,
+  onProgress?: SynthesisProgress,
   // A live resolver pool to fan the independent passes across (structural type
   // so this file never imports the pool — resolver-worker imports THIS file).
   // Null/omitted → the sequential path, byte-identical to the pool path.
@@ -5489,7 +5614,9 @@ export async function synthesizeCallbackEdges(
   backpressure?: () => Promise<void> | null,
   // Main-thread work to run while the pool computes the passes (the main
   // thread otherwise only waits there) — e.g. building a deferred index.
-  whilePoolBusy?: () => void
+  whilePoolBusy?: () => void,
+  // Optional memo owned by a project instance; only the sequential path uses it.
+  registryInputs?: RegistryInputCache
 ): Promise<number> {
   // Each sub-pass below is a whole-graph scan, and there are ~30 of them, all
   // running synchronously on the indexer's main thread. Their AGGREGATE can run
@@ -5504,18 +5631,26 @@ export async function synthesizeCallbackEdges(
   // its own progress the UI freezes at "Resolving refs 100%" for the whole
   // tail — long enough on big repos that users conclude the index hung and
   // kill it. Report each completed pass; the caller surfaces it as its own
-  // progress phase. Emit 0/total up front so the phase flips immediately.
-  // Emissions are throttled to whole-percent movement (each consumes a UI
-  // message); values may be fractional steps from within-pass reporting.
+  // progress phase. Publish 0/total up front so the next animation tick sees
+  // the phase. Whole-percent throttling bounds callback overhead; values may
+  // be fractional steps from within-pass reporting. Callbacks do not redraw.
   let passesDone = 0;
   let lastPct = -1;
+  let reported = 0;
+  let detail: string | undefined;
+  let lastDetail: string | undefined;
   const emit = (value: number): void => {
     if (!onProgress) return;
-    const v = Math.min(value, SYNTH_PROGRESS_STEPS);
-    const pct = Math.floor((v / SYNTH_PROGRESS_STEPS) * 100);
-    if (pct === lastPct) return;
+    reported = Math.max(reported, Math.min(value, SYNTH_PROGRESS_STEPS));
+    const pct = Math.floor((reported / SYNTH_PROGRESS_STEPS) * 100);
+    if (pct === lastPct && detail === lastDetail) return;
     lastPct = pct;
-    onProgress(v, SYNTH_PROGRESS_STEPS);
+    lastDetail = detail;
+    onProgress(reported, SYNTH_PROGRESS_STEPS, detail);
+  };
+  const setDetail = (value: string | undefined): void => {
+    detail = value;
+    emit(passesDone);
   };
   // A single long pass otherwise parks the bar between steps; a pass that
   // takes this callback reports a 0..1 fraction of its own work, surfaced
@@ -5525,18 +5660,25 @@ export async function synthesizeCallbackEdges(
   emit(0);
 
   // Per-pass wall-clock timing to stderr, opt-in via CODEGRAPH_SYNTH_TIMINGS
-  // (=1: passes over 250ms; =all: every pass). This is the diagnostic that
+  // (=1: passes over 250ms; =all: every pass; stage totals in both modes). This diagnostic
   // located both the #1091/#1122 watchdog stalls and the #1212 OOM — keep it.
-  const markT = { t: Date.now() };
-  const __mark = (label: string): void => {
-    const now = Date.now();
-    const dt = now - markT.t;
-    markT.t = now;
-    if (process.env.CODEGRAPH_SYNTH_TIMINGS && (dt > 250 || process.env.CODEGRAPH_SYNTH_TIMINGS === 'all')) {
+  const timings = process.env.CODEGRAPH_SYNTH_TIMINGS;
+  const startTiming = (): number => timings ? Date.now() : 0;
+  const logTiming = (label: string, dt: number, summary = false): void => {
+    if (timings && (summary || dt > 250 || timings === 'all')) {
       console.error(`[synth-timing] ${label}: ${dt}ms`);
     }
+  };
+  const logStage = (label: string, start: number): void => {
+    logTiming(label, startTiming() - start, true);
+  };
+  const markPass = (label: string, dt: number, summary = false): void => {
+    logTiming(label, dt, summary);
     passesDone++;
     emit(passesDone);
+  };
+  const __mark = (label: string, start: number, summary = false): void => {
+    markPass(label, startTiming() - start, summary);
   };
 
   // Language gating: one indexed DISTINCT over the files table lets a pass
@@ -5561,25 +5703,33 @@ export async function synthesizeCallbackEdges(
     if (bp) await bp;
   };
 
+  const tGoMethod = startTiming();
+  if (has('go')) setDetail('Linking cross-file Go methods');
   const goMethodContains = has('go') ? await goCrossFileMethodContainsEdges(queries, yieldToLoop) : NONE;
   for (let i = 0; i < goMethodContains.length; i += 2000) {
     queries.insertEdges(goMethodContains.slice(i, i + 2000));
     await yieldToLoop();
     await foldIfOver();
   }
-  await yieldToLoop(); __mark('goMethodContains');
+  await yieldToLoop();
+  detail = undefined;
+  __mark('goMethodContains', tGoMethod);
 
   // Go implicit `implements` edges must be synthesized AND persisted next: the
   // interface-dispatch bridge below reads `implements` edges from the DB, and
   // Go has none statically. (Other languages already have static implements
   // edges from extraction, so they don't need this pre-pass.)
+  const tGoImpl = startTiming();
+  if (has('go')) setDetail('Matching Go interface implementations');
   const goImpl = has('go') ? await goImplementsEdges(queries, ctx, yieldToLoop) : NONE;
   for (let i = 0; i < goImpl.length; i += 2000) {
     queries.insertEdges(goImpl.slice(i, i + 2000));
     await yieldToLoop();
     await foldIfOver();
   }
-  await yieldToLoop(); __mark('goImplements');
+  await yieldToLoop();
+  detail = undefined;
+  __mark('goImplements', tGoImpl);
 
   // Run the independent passes (see SYNTH_PASSES). Their results are merged in
   // REGISTRY ORDER below regardless of execution order, and none of their edges
@@ -5590,19 +5740,15 @@ export async function synthesizeCallbackEdges(
   // the worker; a pass that fails on a worker falls back to running on the main
   // thread, so a worker crash isolates to a retry instead of failing synthesis.
   const passEdges: Edge[][] = new Array<Edge[]>(SYNTH_PASSES.length).fill(NONE);
-  const markPass = (label: string, dt: number): void => {
-    if (process.env.CODEGRAPH_SYNTH_TIMINGS && (dt > 250 || process.env.CODEGRAPH_SYNTH_TIMINGS === 'all')) {
-      console.error(`[synth-timing] ${label}: ${dt}ms`);
-    }
-    passesDone++;
-    emit(passesDone);
-  };
-  const runPassOnMain = async (i: number): Promise<void> => {
+  const runPassOnMain = async (i: number, showDetail = true): Promise<void> => {
     const pass = SYNTH_PASSES[i]!;
-    const t0 = Date.now();
-    passEdges[i] = await pass.run(queries, ctx, yieldToLoop, subProgress);
+    const t0 = startTiming();
+    reportCurrentDirectory('.');
+    if (showDetail) setDetail(LINKING_DETAILS[pass.name]);
+    passEdges[i] = await pass.run(queries, ctx, yieldToLoop, subProgress, pool ? undefined : registryInputs);
     await yieldToLoop();
-    markPass(pass.name, Date.now() - t0);
+    if (showDetail) detail = undefined;
+    markPass(pass.name, startTiming() - t0);
   };
 
   const gatedIn: number[] = [];
@@ -5618,7 +5764,6 @@ export async function synthesizeCallbackEdges(
   // main-thread retry keeps coverage. Skipping loses only that pass's
   // synthesized edges; the index still completes.
   const MAIN_RETRY_MAX_NODES = 1_500_000;
-  const graphNodes = queries.getNodeAndEdgeCount().nodes;
 
   // Files whose text could feed a pass (inputs that produce NO edges included,
   // e.g. an over-cap channel: deleting one may make the full pass viable). It
@@ -5628,6 +5773,7 @@ export async function synthesizeCallbackEdges(
   // own: a page given its default export, or a barrel rewired, redraws it. So
   // does every file a tag imported from the project is read through.
   const collectInputs = async (): Promise<string[]> => {
+    const tInputs = startTiming();
     const found = new Set<string>();
     const tagModules = new Map<string, Set<string>>();
     for (const file of ctx.getAllFiles()) {
@@ -5641,18 +5787,29 @@ export async function synthesizeCallbackEdges(
       }
       await yieldToLoop();
     }
-    return [...found];
+    const inputs = [...found];
+    logStage('collect-inputs', tInputs);
+    return inputs;
   };
   let inputs: string[] | null = null;
 
+  const tPasses = startTiming();
   if (pool && gatedIn.length > 1) {
+    let graphNodes: number | undefined;
+    const active = new Map<number, string>();
     const runPooled = async (i: number): Promise<void> => {
       const pass = SYNTH_PASSES[i]!;
+      const label = LINKING_DETAILS[pass.name];
+      if (label && onProgress) {
+        active.set(i, label);
+        setDetail(active.values().next().value);
+      }
       try {
         const out = await pool.runSynthPass(pass.name);
         passEdges[i] = out.edges;
         markPass(pass.name, out.ms);
       } catch (err) {
+        graphNodes ??= queries.getNodeAndEdgeCount().nodes;
         if (graphNodes > MAIN_RETRY_MAX_NODES) {
           // Worker died at a scale where the main-thread retry is a process
           // OOM risk: skip the pass, keep the index alive, and say so.
@@ -5664,7 +5821,9 @@ export async function synthesizeCallbackEdges(
         }
         // Worker-side failure (crash, OOM, unknown pass after a version
         // mismatch): retry this one pass on the main thread.
-        await runPassOnMain(i);
+        await runPassOnMain(i, false);
+      } finally {
+        if (active.delete(i)) setDetail(active.values().next().value);
       }
     };
     // One pass per worker at a time, heaviest first. Handing every pass out
@@ -5680,22 +5839,27 @@ export async function synthesizeCallbackEdges(
       for (let i = queue.shift(); i !== undefined; i = queue.shift()) await runPooled(i);
     };
     const fanOut = Promise.all(Array.from({ length: lanes }, lane));
+    // Measure worker completion, not the later join: the pass stage overlaps
+    // input collection and deferred-index work, so these times are not additive.
+    const passes = timings ? fanOut.then(() => logStage('pass-stage', tPasses)) : fanOut;
     // Observed now, awaited below: a rejection while the scan runs must not
     // surface as an unhandled one.
-    fanOut.catch(() => undefined);
+    passes.catch(() => undefined);
     whilePoolBusy?.();
     inputs = await collectInputs();
-    await fanOut;
+    await passes;
   } else {
     for (const i of gatedIn) {
       await runPassOnMain(i);
     }
+    logStage('pass-stage', tPasses);
   }
   // The passes are done. In a long-lived process (the MCP server, `watch`),
-  // the two line caches would otherwise keep the last file read until the next
-  // synthesis; a pool worker's go with the worker.
-  releaseLineCaches();
+  // line caches would otherwise keep source text until the next synthesis;
+  // a pool worker's go with the worker.
+  releaseLineCaches(ctx);
 
+  const tMerge = startTiming();
   // A Jest or Vitest manual mock answers only for test code (#2455): whatever
   // pass paired them, production code never links into a `__mocks__/` file.
   const mockNodes = manualMockNodeIds(ctx);
@@ -5705,23 +5869,34 @@ export async function synthesizeCallbackEdges(
   };
   const merged: Edge[] = [];
   const seen = new Set<string>();
-  for (const e of passEdges.flat()) {
-    const key = `${e.source}>${e.target}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (mockNodes.size > 0 && mockNodes.has(e.target) && !fromTestCode(e.source)) continue;
-    merged.push(e);
+  reportCurrentDirectory('.'); // this merge is graph-wide, not the last scanned file
+  let considered = 0;
+  // Keep first-seen REGISTRY order without allocating a second full edge array.
+  for (let i = 0; i < passEdges.length; i++) {
+    for (const e of passEdges[i]!) {
+      if ((++considered & 8191) === 0) await yieldToLoop();
+      const key = `${e.source}>${e.target}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (mockNodes.size > 0 && mockNodes.has(e.target) && !fromTestCode(e.source)) continue;
+      merged.push(e);
+    }
+    passEdges[i] = NONE; // release duplicate-heavy pass buffers before insertion
   }
-  __mark('dedupe-merge');
+  __mark('dedupe-merge', tMerge, true);
   // Chunked insert with yields: on the Linux kernel the merged synthesized
   // edge set is ~275k rows, and one transaction for all of them was a 20s
   // unyielded main-thread span (#1212 follow-up) — the last one in the tail.
+  const tInsert = startTiming();
   for (let i = 0; i < merged.length; i += 2000) {
     queries.insertEdges(merged.slice(i, i + 2000));
     await yieldToLoop();
     await foldIfOver();
   }
-  queries.replaceSynthesisInputs(inputs ?? await collectInputs());
-  __mark('insertMergedEdges');
+  logStage('insertMergedEdges', tInsert);
+  inputs ??= await collectInputs();
+  const tReplaceInputs = startTiming();
+  queries.replaceSynthesisInputs(inputs);
+  __mark('replace-synthesis-inputs', tReplaceInputs, true);
   return merged.length + goImpl.length + goMethodContains.length;
 }

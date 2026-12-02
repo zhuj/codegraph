@@ -4,6 +4,7 @@
  * Coordinates all reference resolution strategies.
  */
 
+import { reportCurrentFile, reportCurrentDirectory } from '../progress-activity';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Language, Node, UnresolvedReference, Edge } from '../types';
@@ -52,13 +53,13 @@ import { isJsSuperCallLanguage, isJsSuperCallSite, matchJsSuperCall } from './js
 import { CLASS_EXPRESSION_REF_LANGUAGES, isCommonJsExportedClass, isJsClassExpression, writtenIn, type ClassExpressionIndex } from './js-class-expressions';
 import { clearRubyConstantPathMemos, matchRubyConstantPathRef } from './ruby-constant-paths';
 import { importsBoundTo, importsReadBy } from './import-lookup';
-import { resolveViaImport, resolvePhpImportedStaticCall, resolvePhpQualifiedClassRef, resolveTsQualifiedTypeRef, resolveJvmImport, extractImportMappings, extractReExports, CPP_COMPILE_DB_FILES, loadCppIncludeDirsFromCompileDB, loadCppIncludeDirsHeuristic, readCompileDbIncludeDirs, isPhpIncludePathRef, isCobolCopybookRef, isNixPathImportRef, isDartImportRef, isLuaRequireRef, isJsPathImportRef, isBoundToOutOfRepoImport, reachesAmbientModule, importBindingTail, clearImportResolverMemos, resolveImportPath, isExternalImport, pythonImportsInScope, ESM_IMPORT_LANGUAGES, jsModuleFile, pythonRootFingerprint, PYTHON_TOOL_CONFIGS, pythonReopenScope, pythonScriptModuleScope, pythonPackageImporters, moduleDefaultExport, isJsFamilyFile, isModuleBindingName, packageJsonMain } from './import-resolver';
+import { resolveViaImport, resolvePhpImportedStaticCall, resolvePhpQualifiedClassRef, resolveTsQualifiedTypeRef, resolveJvmImport, extractImportMappings, extractReExports, CPP_COMPILE_DB_FILES, loadCppIncludeDirsFromCompileDB, loadCppIncludeDirsHeuristic, readCompileDbIncludeDirs, isPhpIncludePathRef, isCobolCopybookRef, isNixPathImportRef, isDartImportRef, isLuaRequireRef, isJsPathImportRef, isBoundToOutOfRepoImport, reachesAmbientModule, importBindingTail, clearImportResolverMemos, resolveImportPath, isExternalImport, pythonImportsInScope, ESM_IMPORT_LANGUAGES, jsModuleFile, pythonRootFingerprint, pythonReopenScope, pythonScriptModuleScope, pythonPackageImporters, moduleDefaultExport, isJsFamilyFile, isModuleBindingName, packageJsonMain } from './import-resolver';
 import { ResolverPool, poolStartBeforeFirstBatch, poolStartSettled, resolveWorkersWorthStarting, shouldEngageAdaptively } from './resolver-pool';
 import { resolveAliasBinding } from './alias-binding';
 import { readCargoWorkspaceCrateMap } from './frameworks/cargo-workspace';
 import { detectFrameworks, getAllFrameworkResolvers, getResolvingFrameworks } from './frameworks';
 import { clearDeclaredDependencies } from './frameworks/package-deps';
-import { synthesizeCallbackEdges } from './callback-synthesizer';
+import { RegistryInputCache, synthesizeCallbackEdges, type SynthesisProgress } from './callback-synthesizer';
 import { loadWebRoot, PROJECT_CONFIG_FILENAME } from '../project-config';
 import { folderOf, inferPhpWebRoots, phpWebRootSnapshot, phpWebRootsMoved } from './php-web-root';
 import { PHP_DOCUMENT_ROOT } from '../extraction/languages/php';
@@ -303,10 +304,9 @@ const CPP_BUILT_INS = new Set([
 ]);
 
 /**
- * The module-config files at the project root a resolver reads, present or not
- * (#2977): `codegraph.json` for its PHP `webRoot` (#3298).
+ * The module-config files at the project root a resolver reads, present or not (#2977).
  */
-const MODULE_CONFIG_ROOT_FILES = ['tsconfig.json', 'jsconfig.json', 'tsconfig.base.json', 'go.mod', 'Cargo.toml', ...CPP_COMPILE_DB_FILES, PROJECT_CONFIG_FILENAME] as const;
+const MODULE_CONFIG_ROOT_FILES = ['tsconfig.json', 'jsconfig.json', 'tsconfig.base.json', 'go.mod', 'Cargo.toml', ...CPP_COMPILE_DB_FILES] as const;
 
 /**
  * Project-relative config path → `<digest>@<stamp>`: a digest of what
@@ -367,14 +367,6 @@ function moduleConfigEntry(abs: string, previous: string | undefined, projectRoo
  */
 function moduleConfigDigest(abs: string, projectRoot: string): string {
   const file = path.basename(abs);
-  // A codegraph.json counts for its `webRoot` alone, which places a PHP
-  // include of `$_SERVER['DOCUMENT_ROOT'] . '/x.php'` (#3298). One that sets
-  // none reads as no file, so writing one to `exclude` a folder, or a snapshot
-  // from before it counted, re-opens nothing.
-  if (file === PROJECT_CONFIG_FILENAME) {
-    const webRoot = loadWebRoot(path.dirname(abs));
-    return webRoot === null ? 'absent' : createHash('sha256').update(`webRoot=${webRoot}`).digest('hex').slice(0, 16);
-  }
   const read = file === 'go.mod' ? loadGoModule(path.dirname(abs))?.modulePath ?? ''
     : file === 'Cargo.toml' ? cargoManifestDigestText(abs)
     : file === 'compile_commands.json' ? (readCompileDbIncludeDirs(abs, projectRoot) ?? []).join('\n')
@@ -438,7 +430,6 @@ export function moduleConfigLanguages(changed: readonly string[]): Set<Language>
   const languages = new Set<Language>();
   for (const rel of changed) {
     if (/(?:^|\/)go\.mod$/.test(rel)) languages.add('go');
-    else if (rel === PROJECT_CONFIG_FILENAME) languages.add('php');
     else if (/(?:^|\/)Cargo\.toml$/.test(rel)) languages.add('rust');
     else if (/(?:^|\/)compile_commands\.json$/.test(rel)) for (const language of ['c', 'cpp'] as const) languages.add(language);
     else for (const language of ESM_IMPORT_LANGUAGES) languages.add(language);
@@ -555,6 +546,7 @@ export class ReferenceResolver {
   // the project's includes agree on, or null (#3298, php-web-root.ts). Read
   // from the graph, so it lives for one pass: clearCaches drops it.
   private phpWebRoots: Map<string, string | null> | null = null;
+  private pinnedPhpWebRoot?: string | null;
   // The Cargo workspace's crates and the include directories a compile
   // database names (null: the project has none). Same lazy convention: read
   // once, whatever the size of the workspace or the database, and dropped by
@@ -810,6 +802,7 @@ export class ReferenceResolver {
 
   /** Take another thread's reads of the whole project instead of making them here. */
   adoptProjectScans(scans: ProjectScans): void {
+    if (scans.configuredPhpWebRoot !== undefined) this.pinnedPhpWebRoot = scans.configuredPhpWebRoot;
     adoptProjectScans(this.context, scans, this.fileExistsMemo);
   }
 
@@ -937,6 +930,7 @@ export class ReferenceResolver {
 
   /** `readFile` through the LRU content cache (null = read failed, also cached). */
   private readFileCached(filePath: string): string | null {
+    reportCurrentFile(filePath);
     if (this.fileCache.has(filePath)) {
       return this.fileCache.get(filePath)!;
     }
@@ -1217,6 +1211,7 @@ export class ReferenceResolver {
       scanFile: (filePath: string) => this.scanFile(filePath),
 
       getFileLines: (filePath: string) => {
+        reportCurrentFile(filePath);
         const cached = this.fileLinesCache.get(filePath);
         if (cached !== undefined) return cached;
         const source = this.readFileCached(filePath);
@@ -1230,8 +1225,10 @@ export class ReferenceResolver {
       getAllFiles: () => {
         return this.queries.getAllFilePaths();
       },
+      getPythonFiles: () => this.queries.getPythonFilePaths(),
 
       listDirectories: (relativePath: string) => {
+        reportCurrentDirectory(relativePath);
         const target = relativePath === '.' || relativePath === ''
           ? this.projectRoot
           : path.join(this.projectRoot, relativePath);
@@ -2789,6 +2786,7 @@ export class ReferenceResolver {
   }
 
   private resolveOneTimed(ref: UnresolvedRef): ResolvedRef | null {
+    reportCurrentFile(ref.filePath);
     if (!this.resolveProfile) return this.resolveOne(ref);
     const t0 = process.hrtime.bigint();
     const result = this.resolveOne(ref);
@@ -2887,7 +2885,7 @@ export class ReferenceResolver {
   async resolveAndPersistBatched(
     onProgress?: (current: number, total: number) => void,
     batchSize: number = 5000,
-    onSynthesisProgress?: (done: number, total: number) => void,
+    onSynthesisProgress?: SynthesisProgress,
     // When provided, big batches fan out across a read-only resolver-worker
     // pool with results admitted in canonical order (see resolver-pool.ts).
     // Sequential fallback on any pool failure. CODEGRAPH_NO_PARALLEL_RESOLVE=1
@@ -2924,6 +2922,7 @@ export class ReferenceResolver {
        * never wait on this thread's commits, nor its commits on their reads.
        */
       beforePool?: () => void;
+      onRebuildingIndexes?: () => void;
     },
     synthesize: boolean = true
   ): Promise<ResolutionResult> {
@@ -2993,10 +2992,14 @@ export class ReferenceResolver {
         worth,
         parallel.beforePool
       );
-      if (p && parallel.shareFrameworks) {
-        const scans = this.projectScans();
-        if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[pool-timing] project scans: ${scans.cpp ? 'shared' : 'none'}`);
-        if (scans.cpp) p.shareScans(scans);
+      if (p) {
+        const scans = parallel.shareFrameworks ? this.projectScans() : {};
+        if (parallel.shareFrameworks && process.env.CODEGRAPH_SYNTH_TIMINGS) {
+          console.error(`[pool-timing] project scans: ${scans.cpp ? 'shared' : 'none'}`);
+        }
+        if (scans.cpp || this.pinnedPhpWebRoot !== undefined) {
+          p.shareScans({ ...scans, configuredPhpWebRoot: this.pinnedPhpWebRoot });
+        }
       }
       p?.ready().then(
         () => {
@@ -3370,6 +3373,9 @@ export class ReferenceResolver {
       batchIsDependents = nextIsDependents;
       inFlight = nextInFlight;
     }
+    // Notify on the normal path only. If the callback throws, the finally
+    // below still restores the indexes we dropped for the batch loop.
+    if (bulkRefsActive || bulkEdgesActive) parallel?.onRebuildingIndexes?.();
     } finally {
       // Recreate the edge indexes BEFORE synthesis (kind-keyed reads) and on
       // any error path. A crash before this line is healed by the next
@@ -3411,21 +3417,28 @@ export class ReferenceResolver {
     // independent passes across its read-only workers — that's why its destroy
     // lives in the finally below, after synthesis, not at the end of the batch
     // loop. See docs/design/callback-edge-synthesis.md.
-    const tSynth = Date.now();
-    try {
-      if (synthesize) aggregateStats.byMethod['callback-synthesis'] = await synthesizeCallbackEdges(
-        this.queries,
-        this.context,
-        onSynthesisProgress,
-        pool,
-        parallel?.backpressure,
-        buildDeferredIndexes
-      );
-    } catch {
-      // synthesis is additive and optional; ignore failures
+    if (synthesize) {
+      const tSynth = process.env.CODEGRAPH_SYNTH_TIMINGS ? Date.now() : undefined;
+      try {
+        aggregateStats.byMethod['callback-synthesis'] = await synthesizeCallbackEdges(
+          this.queries,
+          this.context,
+          onSynthesisProgress,
+          pool,
+          parallel?.backpressure,
+          buildDeferredIndexes,
+          // Cache only registry syntax, keyed by exact source text. Re-running
+          // graph resolution is still necessary: unrelated files can replace a
+          // target, even when the dispatcher text is unchanged.
+          pool ? undefined : (this.registryInputs ??= new RegistryInputCache())
+        );
+      } catch {
+        // synthesis is additive and optional; ignore failures
+      } finally {
+        if (tSynth !== undefined) console.error(`[phase-timing] callback-synthesis: ${Date.now() - tSynth}ms`);
+      }
     }
     buildDeferredIndexes();
-    if (process.env.CODEGRAPH_SYNTH_TIMINGS) console.error(`[phase-timing] callback-synthesis: ${Date.now() - tSynth}ms`);
     } finally {
       if (pool) await pool.destroy().catch(() => undefined);
     }
@@ -3488,22 +3501,35 @@ export class ReferenceResolver {
     return changed;
   }
 
+  private registryInputs?: RegistryInputCache;
+
   /** Replace synthesis only after every base-resolution pass has finished. */
   async refreshSynthesis(
     dbPath: string,
-    onProgress?: (done: number, total: number) => void,
-    backpressure?: () => Promise<void> | null
+    onProgress?: SynthesisProgress,
+    backpressure?: () => Promise<void> | null,
+    options?: { reuseRegistryInputs: boolean; onPublish?: () => void }
   ): Promise<number> {
+    const tSynth = process.env.CODEGRAPH_SYNTH_TIMINGS ? Date.now() : undefined;
     this.clearCaches();
     const stage = new SynthesisStage(dbPath);
     try {
       const fresh = new ReferenceResolver(this.projectRoot, stage.queries);
-      const count = await synthesizeCallbackEdges(stage.queries, fresh.context, onProgress, null, backpressure);
-      await stage.publish(backpressure);
+      fresh.pinnedPhpWebRoot = this.pinnedPhpWebRoot;
+      const inputs = options?.reuseRegistryInputs ? (this.registryInputs ??= new RegistryInputCache()) : undefined;
+      const count = await synthesizeCallbackEdges(stage.queries, fresh.context, onProgress, null, backpressure, undefined, inputs);
+      options?.onPublish?.();
+      const tPublish = tSynth === undefined ? undefined : Date.now();
+      try {
+        await stage.publish(backpressure);
+      } finally {
+        if (tPublish !== undefined) console.error(`[phase-timing] callback-synthesis-publish: ${Date.now() - tPublish}ms`);
+      }
       return count;
     } finally {
       stage.close();
       this.clearCaches();
+      if (tSynth !== undefined) console.error(`[phase-timing] callback-synthesis: ${Date.now() - tSynth}ms`);
     }
   }
 
@@ -3565,7 +3591,8 @@ export class ReferenceResolver {
     }
     const files = new Set<string>(this.moduleConfigFiles);
     for (const name of MODULE_CONFIG_ROOT_FILES) files.add(path.join(this.projectRoot, name));
-    for (const rel of Object.keys(was)) files.add(path.join(this.projectRoot, rel));
+    // Older indexes also tracked PHP's webRoot here; it has its own snapshot now.
+    for (const rel of Object.keys(was)) if (rel !== PROJECT_CONFIG_FILENAME) files.add(path.join(this.projectRoot, rel));
     return moduleConfigSnapshot(this.projectRoot, files, was);
   }
 
@@ -3602,6 +3629,20 @@ export class ReferenceResolver {
     return workspaceFingerprint(this.context.getWorkspacePackages?.() ?? null);
   }
 
+  /** Hold the configured root stable across every resolution stage and cache reset. */
+  pinPhpWebRoot(): void {
+    this.pinnedPhpWebRoot = this.queries.hasFilesOfLanguage('php') ? loadWebRoot(this.projectRoot, true) : null;
+  }
+
+  unpinPhpWebRoot(): void {
+    this.pinnedPhpWebRoot = undefined;
+  }
+
+  private phpWebRootConfig(): string | null {
+    const pinned = this.pinnedPhpWebRoot;
+    return pinned === undefined ? loadWebRoot(this.projectRoot) : pinned;
+  }
+
   /**
    * The folder `$_SERVER['DOCUMENT_ROOT']` names for a PHP include in
    * `fromFile` (#3298): the project's `codegraph.json` `webRoot`, else the one
@@ -3609,7 +3650,7 @@ export class ReferenceResolver {
    * php-web-root.ts), else null.
    */
   phpWebRootOf(fromFile: string): string | null {
-    const configured = loadWebRoot(this.projectRoot);
+    const configured = this.phpWebRootConfig();
     if (configured !== null) return configured;
     return this.inferredPhpWebRoots().get(folderOf(fromFile)) ?? null;
   }
@@ -3632,7 +3673,7 @@ export class ReferenceResolver {
    * for a sync to compare with the index's (#3298; see phpWebRootSnapshot).
    */
   getPhpWebRootSnapshot(): string {
-    return phpWebRootSnapshot(loadWebRoot(this.projectRoot), this.inferredPhpWebRoots());
+    return phpWebRootSnapshot(this.phpWebRootConfig() ?? this.inferredPhpWebRoots());
   }
 
   /** Whether files a sync never touched must take another web root (see phpWebRootsMoved). */
@@ -3661,19 +3702,14 @@ export class ReferenceResolver {
     return pythonPackageImporters(this.context, initFiles);
   }
 
-  /**
-   * The resolution context, reading build configs from disk rather than the
-   * file cache. Whether the top of the project has a Python tool's own config
-   * file (`PYTHON_TOOL_CONFIGS`) is asked of the disk too, not of the memo of
-   * a pass before: a `pytest.ini` created or removed since then is what a
-   * sync is looking for (#3470). Six probes; every other one keeps the memo,
-   * which a sync that changes a file clears.
-   */
+  /** Probe and read build configs from disk rather than the per-pass caches. */
   private diskContext(): ResolutionContext {
     return {
       ...this.context,
-      fileExists: (filePath: string) =>
-        PYTHON_TOOL_CONFIGS.has(filePath) ? fs.existsSync(path.join(this.projectRoot, filePath)) : this.context.fileExists(filePath),
+      fileExists: (filePath: string) => {
+        const abs = lexicalPathWithinRoot(this.projectRoot, filePath);
+        return abs !== null && fs.existsSync(abs);
+      },
       readFile: (filePath: string) => {
         try {
           const abs = path.join(this.projectRoot, filePath);

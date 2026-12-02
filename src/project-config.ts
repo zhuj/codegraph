@@ -1,26 +1,14 @@
 /**
- * Project-scoped configuration: a committed `codegraph.json` at the project
- * root that a team shares through version control.
+ * Project-scoped configuration: `.codegraph/config.yaml` is the local workspace
+ * config; a committed `codegraph.json` remains supported for existing projects.
+ * YAML overrides only the fields it supplies. Invalid YAML fails closed so a
+ * broken scan allowlist can never silently widen indexing to the entire root.
  *
- * Today it carries one thing — `extensions`, an opt-in map from a custom file
- * extension to one of CodeGraph's supported languages. The built-in
- * extension → language table (`EXTENSION_MAP` in `extraction/grammars.ts`) is
- * otherwise hardcoded, so a codebase that uses a non-standard extension for a
- * supported language (e.g. `.dota_lua` for Lua) sees those files silently
- * skipped. This lets the project map them once, in a version-controlled file:
- *
- *   {
- *     "extensions": {
- *       ".dota_lua": "lua",
- *       ".tpl": "php"
- *     }
- *   }
- *
- * User mappings merge on TOP of the built-ins and win on conflict, so a project
- * can also re-point a built-in extension (e.g. force `.h` → `cpp`). Absent or
- * malformed config is the zero-config default — no overrides, no error. Invalid
- * individual entries are warned-and-skipped (never fatal): an unparseable
- * project file must not break indexing.
+ * Both formats support custom extension mappings and include/exclude patterns.
+ * YAML also defines the directory allowlist and background policy. Extension
+ * mappings merge on top of the built-ins and win on conflict (for example,
+ * `.dota_lua: lua` or `.h: cpp`). Legacy JSON retains its warn-and-skip handling
+ * of malformed entries; the workspace YAML loader validates scope strictly.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -28,8 +16,17 @@ import { Language } from './types';
 import { isLanguageSupported } from './extraction/grammars';
 import { logWarn } from './errors';
 import { readRegularFileSync, writeRegularFileSync } from './file-limits';
+import { loadWorkspaceConfig, clearWorkspaceConfigCache, editWorkspaceConfig, getWorkspaceConfigPath, type WorkspaceConfig } from './workspace-config';
 
-/** Filename of the project-scoped config, resolved relative to the project root. */
+export {
+  WORKSPACE_CONFIG_FILENAME, WorkspaceConfigError, getWorkspaceConfigPath,
+  ensureWorkspaceConfig, loadWorkspaceConfig, loadScanDirectories,
+  hasExplicitScanDirectories, loadBackgroundConfig, hasBackgroundConfig,
+  matchesScanDirectories,
+} from './workspace-config';
+export type { BackgroundConfig, WorkspaceConfig } from './workspace-config';
+
+/** Legacy team config filename, resolved relative to the project root. */
 export const PROJECT_CONFIG_FILENAME = 'codegraph.json';
 
 export interface ProjectConfig {
@@ -97,7 +94,7 @@ export interface ProjectConfig {
   webRoot?: string;
 }
 
-/** Parsed, validated view of a project's `codegraph.json`. */
+/** Parsed settings shared by legacy JSON and the local YAML overrides. */
 interface ParsedConfig {
   extensions: Record<string, Language>;
   includeIgnored: string[];
@@ -120,6 +117,7 @@ interface CacheEntry {
  * projects in the same process (the daemon / multi-project MCP server) isolated.
  */
 const cache = new Map<string, CacheEntry>();
+const mergedCache = new Map<string, { legacy: ParsedConfig; workspace: WorkspaceConfig; config: ParsedConfig }>();
 
 /** Shared frozen empties so the no-config path allocates nothing. */
 const EMPTY_EXTENSIONS: Record<string, Language> = Object.freeze({});
@@ -239,11 +237,11 @@ function extractExtensions(parsed: object, file: string): Record<string, Languag
   for (const [rawKey, rawVal] of Object.entries(exts)) {
     const key = normalizeExtKey(rawKey);
     if (!key) {
-      logWarn(`Ignoring extension mapping in ${PROJECT_CONFIG_FILENAME}: "${rawKey}" is not a valid file extension`, { file });
+      logWarn(`Ignoring extension mapping in ${path.basename(file)}: "${rawKey}" is not a valid file extension`, { file });
       continue;
     }
     if (typeof rawVal !== 'string' || !isLanguageSupported(rawVal as Language)) {
-      logWarn(`Ignoring extension "${rawKey}" in ${PROJECT_CONFIG_FILENAME}: "${String(rawVal)}" is not a supported language`, { file });
+      logWarn(`Ignoring extension "${rawKey}" in ${path.basename(file)}: "${String(rawVal)}" is not a supported language`, { file });
       continue;
     }
     out[key] = rawVal as Language;
@@ -359,23 +357,47 @@ function extractInclude(parsed: object, file: string): string[] {
  * malformed file yields the zero-config default. One `stat` (and at most one
  * read/parse) while a single config file is in force, shared across every field.
  */
-function loadParsedConfig(rootDir: string): ParsedConfig {
+function loadLegacyConfig(rootDir: string, fresh = false): ParsedConfig {
   const file = path.join(rootDir, PROJECT_CONFIG_FILENAME);
 
-  let mtimeMs: number;
-  try {
-    mtimeMs = fs.statSync(file).mtimeMs;
-  } catch {
+  let stat: fs.Stats | undefined;
+  try { stat = fs.statSync(file, { throwIfNoEntry: false }); } catch { /* unavailable */ }
+  if (!stat?.isFile()) {
     // No config file — drop any stale cache entry and return the default.
     cache.delete(rootDir);
     return EMPTY_CONFIG;
   }
 
+  const { mtimeMs } = stat;
   const entry = cache.get(rootDir);
-  if (entry && entry.mtimeMs === mtimeMs) return entry.config;
+  if (!fresh && entry && entry.mtimeMs === mtimeMs) return entry.config;
 
   const config = parseConfig(file);
   cache.set(rootDir, { mtimeMs, config });
+  return config;
+}
+
+function loadParsedConfig(rootDir: string, freshLegacy = false): ParsedConfig {
+  // Load YAML first: a parse/validation failure must surface before falling
+  // back to a broader legacy/default scope.
+  const workspace = loadWorkspaceConfig(rootDir);
+  const legacy = loadLegacyConfig(rootDir, freshLegacy);
+  if (!workspace) {
+    mergedCache.delete(rootDir);
+    return legacy;
+  }
+  const cached = mergedCache.get(rootDir);
+  if (cached?.legacy === legacy && cached.workspace === workspace) return cached.config;
+  const config: ParsedConfig = {
+    extensions: workspace.extensions === undefined ? legacy.extensions
+      : { ...legacy.extensions, ...extractExtensions(workspace, getWorkspaceConfigPath(rootDir)) },
+    exclude: workspace.exclude ?? legacy.exclude,
+    include: workspace.include ?? legacy.include,
+    includeIgnored: workspace.includeIgnored ?? legacy.includeIgnored,
+    deprioritize: workspace.deprioritize ?? legacy.deprioritize,
+    webRoot: legacy.webRoot,
+  };
+  mergedCache.set(rootDir, { legacy, workspace, config });
   return config;
 }
 
@@ -445,14 +467,17 @@ export function loadIncludePatterns(rootDir: string): string[] {
  * separators ('' for the root itself), or null when `codegraph.json` sets none
  * (the zero-config default, under which the folder is inferred from the
  * project's includes where they settle it; see resolution/php-web-root.ts).
+ * A resolution pass reads it fresh once so edits that preserve mtime count.
  */
-export function loadWebRoot(rootDir: string): string | null {
-  return loadParsedConfig(rootDir).webRoot;
+export function loadWebRoot(rootDir: string, fresh = false): string | null {
+  return loadParsedConfig(rootDir, fresh).webRoot;
 }
 
 /** Test/maintenance hook: forget cached config (e.g. after rewriting it in a test). */
 export function clearProjectConfigCache(): void {
   cache.clear();
+  mergedCache.clear();
+  clearWorkspaceConfigCache();
 }
 
 /**
@@ -469,6 +494,23 @@ export function clearProjectConfigCache(): void {
  * index in the same process sees the new patterns.
  */
 export function addIncludeIgnoredPatterns(rootDir: string, patterns: string[]): number {
+  if (loadWorkspaceConfig(rootDir)) {
+    // A YAML override would mask edits to codegraph.json. Update the active
+    // local config and retain its comments instead of writing an inert key.
+    let added = 0;
+    editWorkspaceConfig(rootDir, current => {
+      const existing = current.includeIgnored ?? loadLegacyConfig(rootDir, true).includeIgnored;
+      const merged = [...existing];
+      const seen = new Set(existing);
+      for (const pattern of patterns) {
+        if (!seen.has(pattern)) { merged.push(pattern); seen.add(pattern); }
+      }
+      added = merged.length - existing.length;
+      return added === 0 ? null : { includeIgnored: merged };
+    });
+    clearProjectConfigCache();
+    return added;
+  }
   const file = path.join(rootDir, PROJECT_CONFIG_FILENAME);
   let config: Record<string, unknown> = {};
   let raw: string | null = null;

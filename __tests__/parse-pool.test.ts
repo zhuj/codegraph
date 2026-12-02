@@ -31,6 +31,7 @@ class FakeWorker implements ParsePoolWorker {
   private msgCb?: (m: unknown) => void;
   private exitCb?: (code: number) => void;
   alive = true;
+  grammarLoads = 0;
   constructor(private behavior: (m: ParseMsg) => Action, private onTerminate?: () => void) {}
   on(event: string, cb: (...args: any[]) => void): void {
     if (event === 'message') this.msgCb = cb;
@@ -43,6 +44,7 @@ class FakeWorker implements ParsePoolWorker {
   postMessage(msg: unknown): void {
     const m = msg as { type: string } & Partial<ParseMsg>;
     if (m.type === 'load-grammars') {
+      this.grammarLoads++;
       setTimeout(() => { if (this.alive) this.msgCb?.({ type: 'grammars-loaded' }); }, 0);
       return;
     }
@@ -69,16 +71,24 @@ function makePool(
   behavior: (m: ParseMsg) => Action,
   opts: Partial<{ recycleInterval: number; parseTimeoutMs: number; expectedParses: number }> = {}
 ) {
-  let spawned = 0, terminated = 0;
+  const workers: FakeWorker[] = [];
+  let terminated = 0;
   const pool = new ParseWorkerPool({
     languages: ['typescript'] as Language[],
     size,
     recycleInterval: opts.recycleInterval,
     parseTimeoutMs: opts.parseTimeoutMs,
     expectedParses: opts.expectedParses,
-    createWorker: () => { spawned++; return new FakeWorker(behavior, () => { terminated++; }); },
+    createWorker: () => {
+      const worker = new FakeWorker(behavior, () => { terminated++; });
+      workers.push(worker);
+      return worker;
+    },
   });
-  return { pool, counts: () => ({ spawned, terminated }) };
+  return {
+    pool,
+    counts: () => ({ spawned: workers.length, terminated, grammarLoads: workers.reduce((n, w) => n + w.grammarLoads, 0) }),
+  };
 }
 
 describe('resolveParseTimeoutMs', () => {
@@ -221,11 +231,63 @@ describe('ParseWorkerPool', () => {
   it('recycles a worker after recycleInterval parses', async () => {
     const { pool, counts } = makePool(1, () => ({ result: result() }), { recycleInterval: 3 });
     for (let i = 0; i < 4; i++) await pool.requestParse(task(`f${i}.ts`));
-    // 3 parses on the first worker → recycle (terminate + respawn); the 4th runs
-    // on the fresh worker.
+    // 3 parses retire the first worker; the 4th starts a fresh worker.
     expect(counts().spawned).toBe(2);
     expect(counts().terminated).toBeGreaterThanOrEqual(1);
     await pool.destroy();
+  });
+
+  it('starts a replacement for queued work even after exhausting the estimate', async () => {
+    const { pool, counts } = makePool(2, (m) => ({ result: result(m.filePath === 'first.ts' ? 1 : 2) }), {
+      expectedParses: 1,
+      recycleInterval: 1,
+    });
+    try {
+      const parsed = await Promise.all([pool.requestParse(task('first.ts')), pool.requestParse(task('queued.ts'))]);
+      expect(parsed.map((r) => r.durationMs)).toEqual([1, 2]);
+      expect(counts()).toEqual({ spawned: 2, terminated: 2, grammarLoads: 2 });
+    } finally {
+      await pool.destroy();
+    }
+  });
+
+  it('starts a replacement only when later work arrives despite an overestimate', async () => {
+    const { pool, counts } = makePool(2, () => ({ result: result(7) }), { expectedParses: 100, recycleInterval: 1 });
+    try {
+      await pool.requestParse(task('first.ts'));
+      expect(counts()).toEqual({ spawned: 1, terminated: 1, grammarLoads: 1 });
+
+      const later = await pool.requestParse(task('later.ts'));
+      expect(later.durationMs).toBe(7);
+      expect(counts()).toEqual({ spawned: 2, terminated: 2, grammarLoads: 2 });
+    } finally {
+      await pool.destroy();
+    }
+  });
+
+  it('replaces idle workers eagerly when recycleAll prepares a fresh retry heap', async () => {
+    const { pool, counts } = makePool(1, () => ({ result: result(7) }));
+    try {
+      await pool.requestParse(task('first.ts'));
+      pool.recycleAll();
+      expect(counts()).toEqual({ spawned: 2, terminated: 1, grammarLoads: 2 });
+
+      const retry = await pool.requestParse(task('retry.ts'));
+      expect(retry.durationMs).toBe(7);
+    } finally {
+      await pool.destroy();
+    }
+  });
+
+  it('retires the worker without starting an unused replacement after the final parse', async () => {
+    const { pool, counts } = makePool(1, () => ({ result: result(42) }), { expectedParses: 1, recycleInterval: 1 });
+    try {
+      const parsed = await pool.requestParse(task('only.ts'));
+      expect(parsed.durationMs).toBe(42);
+      expect(counts()).toEqual({ spawned: 1, terminated: 1, grammarLoads: 1 });
+    } finally {
+      await pool.destroy();
+    }
   });
 
   it('rejects a parse whose worker crashes (retry-pass-recognisable message) and keeps serving', async () => {

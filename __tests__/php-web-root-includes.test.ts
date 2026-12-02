@@ -252,13 +252,22 @@ describe('inferPhpWebRoots', () => {
 });
 
 describe('phpWebRootsMoved', () => {
-  const snap = (roots: Record<string, string | null>) => phpWebRootSnapshot(null, new Map(Object.entries(roots)));
+  const snap = (roots: Record<string, string | null>) => phpWebRootSnapshot(new Map(Object.entries(roots)));
 
   it("moves for a folder both snapshots know that takes another root, and for webRoot coming or going", () => {
     expect(phpWebRootsMoved(snap({ '': null }), snap({ '': '' }))).toBe(true);
     expect(phpWebRootsMoved(snap({ public: 'public' }), snap({ public: null }))).toBe(true);
-    expect(phpWebRootsMoved(snap({ '': '' }), phpWebRootSnapshot('public', new Map()))).toBe(true);
-    expect(phpWebRootsMoved(phpWebRootSnapshot('public', new Map()), snap({ '': '' }))).toBe(true);
+    expect(phpWebRootsMoved(snap({ '': '' }), phpWebRootSnapshot('public'))).toBe(true);
+    expect(phpWebRootsMoved(phpWebRootSnapshot('public'), snap({ '': '' }))).toBe(true);
+  });
+
+  it('distinguishes configured roots and treats the legacy configured marker as unknown', () => {
+    const publicRoot = phpWebRootSnapshot('public');
+    const projectRoot = phpWebRootSnapshot('');
+    expect(phpWebRootsMoved(publicRoot, publicRoot)).toBe(false);
+    expect(phpWebRootsMoved(publicRoot, projectRoot)).toBe(true);
+    expect(phpWebRootsMoved('webRoot', projectRoot)).toBe(true);
+    expect(phpWebRootsMoved('webRoot', snap({ public: 'public' }))).toBe(true);
   });
 
   it('stays put for a folder that only appears or goes, and for the same roots in another order', () => {

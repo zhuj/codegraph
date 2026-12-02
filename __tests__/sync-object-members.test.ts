@@ -106,6 +106,50 @@ const CALLER: Files = {
 };
 
 describe('sync re-links calls through an object literal whose members changed (#3015)', () => {
+  it('keeps listed and documented members through a compatible reindex and refreshes edited names', async () => {
+    const root = tempRoot();
+    const settings = [
+      'export const SETTINGS = {',
+      "  appName: 'Example application with a long configuration object',",
+      "  apiBaseUrl: 'https://api.example.com/v2',",
+      '  requestTimeoutMs: 15000,',
+      '  maxRetries: 3,',
+      '  /** Minutes before ending an idle session. */',
+      '  sessionIdleMinutes: 30,',
+      '  cacheTtlSeconds: 600,',
+      '};',
+      '',
+    ].join('\n');
+    write(root, { 'settings.ts': settings });
+    const graph = await index(root);
+    const listed = (name: string) => graph.findObjectMembers(name).map(({ node }) => node.qualifiedName);
+    const documented = () => graph.searchNodes('idle session', { indexedTextOnly: true })
+      .map(({ node }) => node.qualifiedName);
+    expect(listed('maxRetries')).toEqual(['SETTINGS::maxRetries']);
+    expect(documented()).toContain('SETTINGS::sessionIdleMinutes');
+
+    const db = DatabaseConnection.open(getDatabasePath(root));
+    try {
+      const raw = db.getDb();
+      const before = raw.prepare('SELECT owner, names, lines FROM object_members ORDER BY owner').all();
+      expect(before).toHaveLength(1);
+      expect(await graph.indexAll()).toMatchObject({ success: true, filesIndexed: 1, nodesCreated: 0 });
+      expect(raw.prepare('SELECT owner, names, lines FROM object_members ORDER BY owner').all()).toEqual(before);
+      expect(listed('maxRetries')).toEqual(['SETTINGS::maxRetries']);
+      expect(documented()).toContain('SETTINGS::sessionIdleMinutes');
+
+      write(root, { 'settings.ts': settings.replace('maxRetries', 'retryBudget') });
+      expect((await graph.indexAll()).success).toBe(true);
+      expect(listed('maxRetries')).toEqual([]);
+      expect(listed('retryBudget')).toEqual(['SETTINGS::retryBudget']);
+      expect(documented()).toContain('SETTINGS::sessionIdleMinutes');
+      raw.exec("INSERT INTO object_members_fts(object_members_fts, rank) VALUES ('integrity-check', 1)");
+      raw.exec("INSERT INTO nodes_fts(nodes_fts, rank) VALUES ('integrity-check', 1)");
+    } finally {
+      db.close();
+    }
+  }, 120_000);
+
   it('when an edit adds the member', async () => {
     const { root, graph, full } = await syncEdit({ ...CALLER, 'src/lib.ts': LIB('foo') }, { 'src/lib.ts': LIB('foo, bar') });
     expect(targetsOf(graph, '__testing.bar')).toEqual(['t -> function src/lib.ts::bar']);

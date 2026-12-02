@@ -4,6 +4,7 @@
  * Prepared statements for CRUD operations on the knowledge graph.
  */
 
+import { reportCurrentFile } from '../progress-activity';
 import { SqliteDatabase, SqliteStatement } from './sqlite-adapter';
 import {
   Node,
@@ -200,6 +201,41 @@ interface UnresolvedRefRow {
   name_tail: string;
 }
 
+type UnresolvedBatchReader = (afterRowId: number, limit: number) => UnresolvedReference[];
+
+function prepareUnresolvedBatchReader(db: SqliteDatabase, prerequisites: boolean | undefined): UnresolvedBatchReader {
+  // Keep status/name_tail inside SQLite. Array rows also avoid allocating a
+  // named property per column for every ref that crosses the JS boundary.
+  const filter = prerequisites === undefined ? ''
+    : ` AND reference_kind ${prerequisites ? 'IN' : 'NOT IN'} ('imports', 'extends', 'implements')`;
+  const stmt = db.prepare(
+    `SELECT id, from_node_id, reference_name, reference_kind, line, col, candidates, file_path, language
+     FROM unresolved_refs WHERE status = 'pending' AND id > ?${filter} ORDER BY id LIMIT ?`
+  );
+  if (stmt.rowsAsArrays()) {
+    type Row = [number, string, string, EdgeKind, number, number, string | null, string, Language];
+    return (after, limit) => (stmt.all(after, limit) as Row[]).map(
+      ([rowId, fromNodeId, referenceName, referenceKind, line, column, candidates, filePath, language]) => ({
+        rowId, fromNodeId, referenceName, referenceKind, line, column,
+        candidates: candidates ? safeJsonParse(candidates, undefined) : undefined,
+        filePath, language,
+      })
+    );
+  }
+  // Older Node runtimes expose only object rows.
+  return (after, limit) => (stmt.all(after, limit) as Omit<UnresolvedRefRow, 'status' | 'name_tail'>[]).map((row) => ({
+    rowId: row.id,
+    fromNodeId: row.from_node_id,
+    referenceName: row.reference_name,
+    referenceKind: row.reference_kind as EdgeKind,
+    line: row.line,
+    column: row.col,
+    candidates: row.candidates ? safeJsonParse(row.candidates, undefined) : undefined,
+    filePath: row.file_path,
+    language: row.language as Language,
+  }));
+}
+
 /**
  * Convert database row to Node object
  */
@@ -241,6 +277,7 @@ function listedMemberNode(owner: Node, member: ListedMember): Node {
 }
 
 function rowToNode(row: NodeRow): Node {
+  reportCurrentFile(row.file_path);
   return {
     id: row.id,
     kind: row.kind as NodeKind,
@@ -426,9 +463,12 @@ function rowToEdge(row: EdgeRow): Edge {
   };
 }
 
-/**
- * Convert database row to FileRecord object
- */
+/** Internal storage record; ordinary FileRecord consumers do not see the proof. */
+export interface FileRecordWithBulkInputs extends FileRecord {
+  bulkExtractionInputs?: string;
+}
+
+/** Convert database row to FileRecord object. */
 function rowToFileRecord(row: FileRow): FileRecord {
   return {
     path: row.path,
@@ -541,6 +581,9 @@ export class QueryBuilder {
     deleteFile?: SqliteStatement;
     getFileByPath?: SqliteStatement;
     getAllFiles?: SqliteStatement;
+    getFirstFilesPage?: SqliteStatement;
+    getFilesPageAfter?: SqliteStatement;
+    advanceFileModifiedAt?: SqliteStatement;
     hasFilesUnder?: SqliteStatement;
     insertUnresolved?: SqliteStatement;
     deleteUnresolvedByNode?: SqliteStatement;
@@ -561,11 +604,12 @@ export class QueryBuilder {
     getCobolFilesByStem?: SqliteStatement;
     getUnresolvedCount?: SqliteStatement;
     getUnresolvedBatch?: SqliteStatement;
-    getUnresolvedBatchAfter?: SqliteStatement;
-    getUnresolvedPrerequisitesAfter?: SqliteStatement;
-    getUnresolvedDependentsAfter?: SqliteStatement;
+    getUnresolvedBatchAfter?: UnresolvedBatchReader;
+    getUnresolvedPrerequisitesAfter?: UnresolvedBatchReader;
+    getUnresolvedDependentsAfter?: UnresolvedBatchReader;
     deleteRefsByRowIdsFull?: SqliteStatement;
     getAllFilePaths?: SqliteStatement;
+    getPythonFilePaths?: SqliteStatement;
     getAllNodeNames?: SqliteStatement;
     getCppIncludeNodes?: SqliteStatement;
     getDominantFile?: SqliteStatement;
@@ -968,7 +1012,7 @@ export class QueryBuilder {
     nodes: Node[];
     edges: Edge[];
     refs: UnresolvedReference[];
-    file: FileRecord;
+    file: FileRecordWithBulkInputs;
   }): void {
     this.db.transaction(() => {
       this.insertNodes(bundle.nodes);
@@ -1746,6 +1790,61 @@ export class QueryBuilder {
     // changes on sync. idx_nodes_kind streams this canonical order without
     // materializing/sorting all of a large project's methods in memory.
     yield* prepareNodeStatement(this.db, 'SELECT * FROM nodes WHERE kind = ? ORDER BY file_path, start_line, id').iterate(kind);
+  }
+
+  /**
+   * Supertype sources in canonical node order, with each source's edges in
+   * getOutgoingEdges order. The covering node index provides bounded ID
+   * windows: sorting all the matching edges by node order would build a
+   * graph-sized temp sort, while probing each class from JS is mostly misses.
+   * Read unqualified edges so sync sees staged containment and implementations.
+   */
+  *iterateOverrideCandidateBatches(mode: 'interface' | 'cpp'): IterableIterator<ReadonlyMap<string, Edge[]>> {
+    const selectIds = this.db.prepare('SELECT id FROM nodes WHERE kind = ? ORDER BY file_path, start_line, id');
+    const collect = (batch: string[]): ReadonlyMap<string, Edge[]> => {
+      const marks = batch.map(() => '?').join(',');
+      const kinds = mode === 'cpp' ? "kind = 'extends'" : "kind IN ('extends', 'implements')";
+      const supers = this.edgeKindStmt(`SELECT * FROM edges WHERE source IN (${marks}) AND ${kinds}
+        ORDER BY source, kind, target, line, col`).all(...batch) as EdgeRow[];
+      if (supers.length === 0) return new Map();
+      const bySource = new Map<string, EdgeRow[]>();
+      for (const row of supers) {
+        const group = bySource.get(row.source);
+        if (group) group.push(row);
+        else bySource.set(row.source, [row]);
+      }
+      let sources = batch;
+      if (mode === 'cpp') {
+        const candidates = [...bySource.keys()];
+        const marks = candidates.map(() => '?').join(',');
+        // EXISTS keeps both sides of the staged view on indexed source
+        // lookups; a direct join can materialize the whole containment view.
+        const containers = this.edgeKindStmt(`SELECT n.id FROM nodes n WHERE n.id IN (${marks}) AND EXISTS (
+          SELECT 1 FROM edges e WHERE e.source = n.id AND e.kind = 'contains' AND EXISTS (
+            SELECT 1 FROM nodes m WHERE m.id = e.target AND m.kind = 'method' AND m.language = 'cpp'
+          )
+        )`).all(...candidates) as { id: string }[];
+        const eligible = new Set(containers.map(({ id }) => id));
+        sources = batch.filter((id) => eligible.has(id));
+      }
+      const ordered = new Map<string, Edge[]>();
+      for (const id of sources) {
+        const rows = bySource.get(id);
+        if (rows) ordered.set(id, rows.map(rowToEdge));
+      }
+      return ordered;
+    };
+    const kinds = mode === 'cpp' ? ['class'] : ['class', 'struct', 'union', 'type_alias'];
+    for (const kind of kinds) {
+      let batch: string[] = [];
+      for (const { id } of selectIds.iterate(kind) as IterableIterator<{ id: string }>) {
+        batch.push(id);
+        if (batch.length < SQLITE_PARAM_CHUNK_SIZE) continue;
+        yield collect(batch);
+        batch = [];
+      }
+      if (batch.length) yield collect(batch);
+    }
   }
 
   /**
@@ -4463,11 +4562,11 @@ export class QueryBuilder {
   /**
    * Insert or update a file record
    */
-  upsertFile(file: FileRecord): void {
+  upsertFile(file: FileRecordWithBulkInputs): void {
     if (!this.stmts.upsertFile) {
       this.stmts.upsertFile = this.db.prepare(`
-        INSERT INTO files (path, content_hash, language, size, modified_at, indexed_at, node_count, errors, generated)
-        VALUES (@path, @contentHash, @language, @size, @modifiedAt, @indexedAt, @nodeCount, @errors, @generated)
+        INSERT INTO files (path, content_hash, language, size, modified_at, indexed_at, node_count, errors, generated, bulk_extraction_inputs)
+        VALUES (@path, @contentHash, @language, @size, @modifiedAt, @indexedAt, @nodeCount, @errors, @generated, @bulkExtractionInputs)
         ON CONFLICT(path) DO UPDATE SET
           content_hash = @contentHash,
           language = @language,
@@ -4476,7 +4575,8 @@ export class QueryBuilder {
           indexed_at = @indexedAt,
           node_count = @nodeCount,
           errors = @errors,
-          generated = @generated
+          generated = @generated,
+          bulk_extraction_inputs = @bulkExtractionInputs
       `);
     }
 
@@ -4492,6 +4592,7 @@ export class QueryBuilder {
       // The upsert always REWRITES the flag: a file that loses its banner in an
       // edit must lose the flag on the next sync, not keep a stale 1.
       generated: file.generated ? 1 : 0,
+      bulkExtractionInputs: file.bulkExtractionInputs ?? null,
     });
   }
 
@@ -4717,6 +4818,37 @@ export class QueryBuilder {
     }
     const rows = this.stmts.getAllFiles.all() as FileRow[];
     return rows.map(rowToFileRecord);
+  }
+
+  /** Bulk reuse must prove how each row was extracted, not when it was written. */
+  getAllFilesWithBulkInputs(): FileRecordWithBulkInputs[] {
+    this.stmts.getAllFiles ??= this.db.prepare('SELECT * FROM files ORDER BY path');
+    const rows = this.stmts.getAllFiles.all() as Array<FileRow & { bulk_extraction_inputs: string | null }>;
+    return rows.map((row) => ({
+      ...rowToFileRecord(row),
+      bulkExtractionInputs: row.bulk_extraction_inputs ?? undefined,
+    }));
+  }
+
+  /** Keyset page in inventory order, fully read before returning to the caller. */
+  getFilesPage(after: string | null, limit: number): FileRecord[] {
+    if (after === null) {
+      this.stmts.getFirstFilesPage ??= this.db.prepare('SELECT * FROM files ORDER BY path LIMIT ?');
+      return (this.stmts.getFirstFilesPage.all(limit) as FileRow[]).map(rowToFileRecord);
+    }
+    this.stmts.getFilesPageAfter ??= this.db.prepare('SELECT * FROM files WHERE path > ? ORDER BY path LIMIT ?');
+    return (this.stmts.getFilesPageAfter.all(after, limit) as FileRow[]).map(rowToFileRecord);
+  }
+
+  /** Advance a validated same-content stamp without replacing the indexed row. */
+  advanceFileModifiedAt(previous: FileRecord, modifiedAt: number): void {
+    this.stmts.advanceFileModifiedAt ??= this.db.prepare(`
+      UPDATE files SET modified_at = ?
+      WHERE path = ? AND content_hash = ? AND size = ? AND modified_at = ? AND indexed_at = ?
+    `);
+    this.stmts.advanceFileModifiedAt.run(
+      modifiedAt, previous.path, previous.contentHash, previous.size, previous.modifiedAt, previous.indexedAt,
+    );
   }
 
   /**
@@ -5009,25 +5141,8 @@ export class QueryBuilder {
     // memory; the default preserves the public reader's original enumeration.
     const key = prerequisites === undefined ? 'getUnresolvedBatchAfter'
       : prerequisites ? 'getUnresolvedPrerequisitesAfter' : 'getUnresolvedDependentsAfter';
-    if (!this.stmts[key]) {
-      const filter = prerequisites === undefined ? ''
-        : ` AND reference_kind ${prerequisites ? 'IN' : 'NOT IN'} ('imports', 'extends', 'implements')`;
-      this.stmts[key] = this.db.prepare(
-        `SELECT * FROM unresolved_refs WHERE status = 'pending' AND id > ?${filter} ORDER BY id LIMIT ?`
-      );
-    }
-    const rows = this.stmts[key]!.all(afterRowId, limit) as UnresolvedRefRow[];
-    return rows.map((row) => ({
-      fromNodeId: row.from_node_id,
-      referenceName: row.reference_name,
-      referenceKind: row.reference_kind as EdgeKind,
-      line: row.line,
-      column: row.col,
-      candidates: row.candidates ? safeJsonParse(row.candidates, undefined) : undefined,
-      filePath: row.file_path,
-      language: row.language as Language,
-      rowId: row.id,
-    }));
+    this.stmts[key] ??= prepareUnresolvedBatchReader(this.db, prerequisites);
+    return this.stmts[key](afterRowId, limit);
   }
 
   /**
@@ -5039,6 +5154,12 @@ export class QueryBuilder {
     }
     const rows = this.stmts.getAllFilePaths.all() as Array<{ path: string }>;
     return rows.map((r) => r.path);
+  }
+
+  /** Honor the path-based Python module rules even when a language override is set. */
+  getPythonFilePaths(): string[] {
+    this.stmts.getPythonFilePaths ??= this.db.prepare("SELECT path FROM files WHERE path GLOB '*.py' ORDER BY path");
+    return (this.stmts.getPythonFilePaths.all() as Array<{ path: string }>).map((row) => row.path);
   }
 
   /**
@@ -6264,6 +6385,14 @@ export class QueryBuilder {
         ORDER BY f.language
       `)
       .all() as Array<{ language: Language; files: number; parsed: number }>;
+  }
+
+  /** The two facts needed to size explore responses without scanning nodes or edges. */
+  getIndexInventory(): { fileCount: number; hasNodes: boolean } {
+    const row = this.db.prepare(`SELECT
+      (SELECT COUNT(*) FROM files) AS file_count,
+      EXISTS(SELECT 1 FROM nodes) AS has_nodes`).get() as { file_count: number; has_nodes: number };
+    return { fileCount: row.file_count, hasNodes: row.has_nodes === 1 };
   }
 
   /**

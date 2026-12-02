@@ -140,8 +140,10 @@ describe('generated flag — schema migration to v9', () => {
       DROP INDEX idx_edges_synthesis_site;
       DROP INDEX idx_nodes_kind;
       CREATE INDEX idx_nodes_kind ON nodes(kind);
-      INSERT INTO files VALUES ('x/bank/types/tx.pb.go', 'h1', 'go', 10, 0, 0, 1, NULL);
-      INSERT INTO files VALUES ('internal/payroll/payroll.go', 'h2', 'go', 10, 0, 0, 1, NULL);
+      INSERT INTO files (path, content_hash, language, size, modified_at, indexed_at, node_count, errors)
+        VALUES ('x/bank/types/tx.pb.go', 'h1', 'go', 10, 0, 0, 1, NULL);
+      INSERT INTO files (path, content_hash, language, size, modified_at, indexed_at, node_count, errors)
+        VALUES ('internal/payroll/payroll.go', 'h2', 'go', 10, 0, 0, 1, NULL);
     `);
     return conn;
   }

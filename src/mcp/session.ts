@@ -12,19 +12,20 @@
  * `__tests__/mcp-initialize.test.ts` still drive this code path.
  */
 
-import * as path from 'path';
-import { JsonRpcRequest, JsonRpcNotification, JsonRpcTransport, ErrorCodes } from './transport';
+import { fileURLToPath } from 'url';
+import { JsonRpcRequest, JsonRpcNotification, JsonRpcTransport, ErrorCodes, SocketTransport } from './transport';
 import { MCPEngine } from './engine';
-import { NOT_STARTED, tools, type ToolDefinition } from './tools';
+import { NOT_STARTED, registrationEnabled, tools, type ToolDefinition } from './tools';
 import { PROMPT_EXPLORE_BUSY, PROMPT_EXPLORE_METHOD } from './prompt-explore';
-import { SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS_NO_ROOT_INDEX, openCodeInstructions } from './server-instructions';
+import { REGISTRATION_INSTRUCTIONS, SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS_NO_ROOT_INDEX, openCodeInstructions } from './server-instructions';
 import { isOpenCodeClient, withOpenCodeToolNames } from './opencode-tool-names';
 import { CodeGraphPackageVersion } from './version';
-import { resolveServerRoot } from '../directory';
+import { canonicalProjectRoot, resolveServerRoot } from '../directory';
 import { getTelemetry, ClientInfo } from '../telemetry';
 import { getUpdateNotice } from '../upgrade/update-check';
 import { ExploreSessionState } from './explore-session-state';
 import { IndexVersionWarningState } from './index-version-warning';
+import { REGISTER_TOOL, REGISTRATION_START, selectRegistrationScope, type RegistrationScope } from './registration-scope';
 
 /**
  * The site's favicon on a light tile: the bare mark is dark ink on nothing,
@@ -152,17 +153,23 @@ export { PROMPT_EXPLORE_METHOD, PROMPT_EXPLORE_BUSY } from './prompt-explore';
  * Convert a file:// URI to a filesystem path. Handles URL encoding and
  * Windows drive letter paths.
  */
-function fileUriToPath(uri: string): string {
+function fileUriToPath(uri: unknown): string | null {
+  if (typeof uri !== 'string') return null;
   try {
-    const url = new URL(uri);
-    let filePath = decodeURIComponent(url.pathname);
-    if (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(filePath)) {
-      filePath = filePath.slice(1);
-    }
-    return path.resolve(filePath);
+    return fileURLToPath(uri);
   } catch {
-    return uri.replace(/^file:\/\/\/?/, '');
+    return null;
   }
+}
+
+interface InitializeWorkspaceHints {
+  rootUri?: unknown;
+  workspaceFolders?: Array<{ uri?: unknown }>;
+}
+
+/** Legacy workspace hints shared by stdio and the local-handshake proxy. */
+export function initializeWorkspaceHint(params: InitializeWorkspaceHints | undefined): string | null {
+  return fileUriToPath(params?.rootUri) ?? fileUriToPath(params?.workspaceFolders?.[0]?.uri);
 }
 
 /** First usable filesystem path from a `roots/list` result, or null. */
@@ -184,6 +191,8 @@ export interface MCPSessionOptions {
   explicitProjectPath?: string | null;
 }
 
+type SessionRegistration = { kind: 'client-roots' } | { kind: 'selected'; scope: RegistrationScope | null };
+
 /**
  * One MCP client's view of the server. Created fresh per stdio launch
  * (direct mode) or per socket connection (daemon mode).
@@ -195,6 +204,7 @@ export class MCPSession {
   private rootsAttempted = false;
   private resolvePromise: Promise<void> | null = null;
   private explicitProjectPath: string | null;
+  private registration: SessionRegistration | null = null;
   /**
    * What `codegraph_explore` has already returned to THIS client, per project
    * (CG-17). Owned by the session, not the engine: the daemon shares one engine
@@ -291,11 +301,10 @@ export class MCPSession {
   }
 
   private async handleInitialize(request: JsonRpcRequest): Promise<void> {
-    const params = request.params as {
-      rootUri?: string;
-      workspaceFolders?: Array<{ uri: string; name: string }>;
+    const params = request.params as InitializeWorkspaceHints & {
       capabilities?: { roots?: unknown };
       clientInfo?: { name?: unknown; version?: unknown };
+      [REGISTRATION_START]?: unknown;
     } | undefined;
 
     this.clientSupportsRoots = !!params?.capabilities?.roots;
@@ -310,24 +319,31 @@ export class MCPSession {
     // workspaceFolders (LSP-style), else the --path the server was launched
     // with. cwd is NOT used here — we defer it so a roots/list answer can
     // win over it. See issue #196.
-    let explicitPath: string | null = null;
-    if (params?.rootUri) {
-      explicitPath = fileUriToPath(params.rootUri);
-    } else if (params?.workspaceFolders?.[0]?.uri) {
-      explicitPath = fileUriToPath(params.workspaceFolders[0].uri);
-    } else if (this.explicitProjectPath) {
-      explicitPath = this.explicitProjectPath;
+    const clientPath = initializeWorkspaceHint(params);
+    const explicitPath = clientPath ?? this.explicitProjectPath;
+    const canRegister = registrationEnabled() && !this.engine.isReadOnly();
+    if (canRegister && !this.registration) {
+      if (this.transport instanceof SocketTransport) {
+        // The daemon owns one workspace. The proxy may carry its original
+        // starting directory, but cannot select a different write workspace.
+        const start = params?.[REGISTRATION_START];
+        const scope = typeof start === 'string' && this.explicitProjectPath
+          ? selectRegistrationScope(start, clientPath, this.explicitProjectPath) : null;
+        this.registration = { kind: 'selected', scope };
+      } else if (!explicitPath && this.clientSupportsRoots && !this.rootsAttempted && !this.engine.getProjectPath()) {
+        this.registration = { kind: 'client-roots' };
+      } else {
+        const scope = selectRegistrationScope(this.explicitProjectPath ?? process.cwd(), clientPath);
+        this.registration = { kind: 'selected', scope };
+      }
     }
 
-    // Pick the instructions variant by the root's index state — synchronous
-    // and bounded (an existsSync walk-up plus, when that misses, the depth- and
-    // count-bounded workspace down-scan; no DB open, so the #172 respond-fast
-    // contract holds). This is the SAME resolution the engine's doInitialize
-    // runs (#1606), so the variant matches what the engine will actually adopt
-    // — a workspace whose single indexed sub-project becomes the default gets
-    // the full single-project playbook, race-free by construction (both sides
-    // compute it independently; no ordering between handshake and engine init
-    // is assumed). When the root ISN'T indexed (and nothing was adopted), send
+    // Pick the instructions variant by the selected workspace's index state —
+    // a synchronous, bounded walk upward with no descendant scan or DB open,
+    // preserving the #172 respond-fast contract. The engine's doInitialize
+    // runs, so the variant matches the selected nearest/current workspace.
+    // Both sides compute it independently; no ordering between handshake and
+    // engine init is assumed. When the selected workspace ISN'T indexed, send
     // the per-project variant (tools are still exposed — see handleToolsList):
     // it tells the agent there is no default project and to pass `projectPath`
     // to any project that has a `.codegraph/`. Gating tool AVAILABILITY on
@@ -340,11 +356,12 @@ export class MCPSession {
     const indexed = resolveServerRoot(explicitPath ?? process.cwd()).root !== null;
 
     // Respond to the handshake BEFORE doing any heavy init — see issue #172.
+    const instructions = indexed ? SERVER_INSTRUCTIONS : SERVER_INSTRUCTIONS_NO_ROOT_INDEX;
     this.transport.sendResult(request.id, {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: { tools: {} },
       serverInfo: SERVER_INFO,
-      instructions: instructionsForClient(indexed ? SERVER_INSTRUCTIONS : SERVER_INSTRUCTIONS_NO_ROOT_INDEX, this.clientInfo?.name),
+      instructions: instructionsForClient(instructions + (canRegister ? REGISTRATION_INSTRUCTIONS : ''), this.clientInfo?.name),
     });
 
     if (explicitPath) {
@@ -369,8 +386,12 @@ export class MCPSession {
     // teach the agent to abandon codegraph. `getTools()` returns the default
     // surface even before a project is open. The handler is shared by every
     // client of a daemon; `toolsForClient` copies what it changes (#1267).
+    const visible = this.engine.getToolHandler().getTools({
+      hasRegistrationScope: !!this.registrationScope(),
+      readOnly: registrationEnabled() && this.engine.isReadOnly(),
+    });
     this.transport.sendResult(request.id, {
-      tools: toolsForClient(this.engine.getToolHandler().getTools(), this.clientInfo?.name),
+      tools: toolsForClient(visible, this.clientInfo?.name),
     });
   }
 
@@ -407,15 +428,17 @@ export class MCPSession {
     // covers this call from its start (#3250). Optional: an engine stand-in
     // that predates the hook still serves calls.
     this.engine.noteToolCall?.();
-    await this.retryInitIfNeeded();
+    if (toolName !== REGISTER_TOOL || this.registration?.kind === 'client-roots') await this.retryInitIfNeeded();
 
     if (process.env.CODEGRAPH_MCP_DEBUG) process.stderr.write(`[mcp-debug] toolsCall ${toolName} id=${String(request.id)} dispatch\n`);
-    const result = await this.engine.getToolHandler().execute(
-      toolName,
-      toolArgs,
-      this.exploreSession,
-      this.indexVersionWarnings,
-    );
+    const result = toolName === REGISTER_TOOL
+      ? await this.engine.executeRegistration(toolArgs, this.registrationScope())
+      : await this.engine.getToolHandler().execute(
+        toolName,
+        toolArgs,
+        this.exploreSession,
+        this.indexVersionWarnings,
+      );
     if (process.env.CODEGRAPH_MCP_DEBUG) process.stderr.write(`[mcp-debug] toolsCall ${toolName} id=${String(request.id)} done\n`);
     this.transport.sendResult(request.id, result);
     // After the reply is on the wire — telemetry must never delay a tool
@@ -435,6 +458,15 @@ export class MCPSession {
     // daemon on its way out, nor inject what such a wait answers with.
     const result = await this.engine.getToolHandler().execute('codegraph_explore', { query }, undefined, undefined, { startNow: true });
     this.transport.sendResult(request.id, result === NOT_STARTED ? PROMPT_EXPLORE_BUSY : result);
+  }
+
+  private registrationScope(): RegistrationScope | null {
+    if (this.registration?.kind !== 'selected' || !this.registration.scope) return null;
+    const scope = this.registration.scope;
+    const readRoot = this.engine.getProjectPath();
+    // A later read negotiation can select a different default even after the
+    // write scope was captured. Explicit cross-project queries do not change it.
+    return readRoot && canonicalProjectRoot(readRoot) !== canonicalProjectRoot(scope.workspaceRoot) ? null : scope;
   }
 
   /**
@@ -464,9 +496,9 @@ export class MCPSession {
       if (this.engine.hasDefaultCodeGraph()) return;
     }
 
-    // Last resort: walk from the best candidate (sync open). Picks up
-    // projects that appeared after the server started.
-    const candidate = hint ?? process.cwd();
+    // Root negotiation above may have selected an uninitialized workspace.
+    // Refresh the candidate so its path survives retries and later init.
+    const candidate = this.explicitProjectPath ?? this.engine.getProjectPath() ?? process.cwd();
     this.engine.retryInitializeSync(candidate);
   }
 
@@ -487,6 +519,9 @@ export class MCPSession {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       process.stderr.write(`[CodeGraph MCP] roots/list request failed (${msg}); falling back to process cwd.\n`);
+    }
+    if (this.registration?.kind === 'client-roots') {
+      this.registration = { kind: 'selected', scope: selectRegistrationScope(process.cwd(), target) };
     }
     await this.engine.ensureInitialized(target);
   }

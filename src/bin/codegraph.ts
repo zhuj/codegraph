@@ -48,11 +48,12 @@ import { requestedViewerCommand, viewerEnabled } from './viewer-gate';
 // recompiling unchanged sources.
 import '../compile-cache';
 
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import * as path from 'path';
 import * as fs from 'fs';
-import { getCodeGraphDir, makeGitignoreLocalOnly, isInitialized, hasSchemalessDb, hasForeignDbFile, unsafeIndexRootReason, findNearestCodeGraphRoot, planFrontload, isTaskNotification, isAgentMessage, isCrossSessionMessage, stripSystemReminders, hasStructuralKeyword, extractCodeTokens, capPromptHookInjection, codeGraphDirName, DEFAULT_CODEGRAPH_DIR } from '../directory';
 import { LockUnavailableError } from '../errors';
+import type { IndexProgress } from '../extraction';
+import { getCodeGraphDir, makeGitignoreLocalOnly, isInitialized, hasSchemalessDb, hasForeignDbFile, unsafeConfiguredIndexRootReason, findNearestCodeGraphRoot, canonicalProjectRoot, resolveWorkspaceRoot, planFrontload, isTaskNotification, isAgentMessage, isCrossSessionMessage, stripSystemReminders, hasStructuralKeyword, extractCodeTokens, capPromptHookInjection, codeGraphDirName, DEFAULT_CODEGRAPH_DIR } from '../directory';
 import { extractProseCandidates } from '../search/identifier-segments';
 import { detectWorktreeIndexMismatch, worktreeMismatchWarning } from '../sync/worktree';
 import { createShimmerProgress } from '../ui/shimmer-progress';
@@ -60,11 +61,14 @@ import { getGlyphs } from '../ui/glyphs';
 import { ansiColorsEnabled } from '../ui/color';
 
 import { buildNode25BlockBanner, buildNodeTooOldBanner, MIN_NODE_MAJOR } from './node-version-check';
+import { unsupportedBunReason } from '../runtime';
 import { installFatalHandlers } from './fatal-handler';
 import { relaunchWithWasmRuntimeFlagsIfNeeded } from '../extraction/wasm-runtime-flags';
 import { installCommandSupervision, watchParent } from './command-supervision';
 import { EXTRACTION_VERSION } from '../extraction/extraction-version';
 import { MAX_SOURCE_FILE_SIZE_BYTES } from '../file-limits';
+import type { SyncResult } from '../extraction';
+import { registerConfigCommand } from './config-command';
 import { getTelemetry, TELEMETRY_DOCS, recordIndexEvent } from '../telemetry';
 // Value import, but dependency-free by design so `--help` text can name the
 // default port without dragging node:http into every other subcommand; the
@@ -105,31 +109,24 @@ async function loadCodeGraph(): Promise<typeof import('../index')> {
 const importESM = new Function('specifier', 'return import(specifier)') as
   (specifier: string) => Promise<typeof import('@clack/prompts')>;
 
-// Block CodeGraph on Node.js 25.x — V8's turboshaft WASM JIT has a Zone
-// allocator bug that reliably crashes when compiling tree-sitter
-// grammars (see #54, #81, #140). The previous behaviour was a soft
-// console.warn that scrolls off-screen before the OOM crash 30 seconds
-// later, leading to a steady stream of "what is this OOM" reports.
-// Hard-exit before any WASM work; allow override via env var for users
-// who patched V8 themselves or want to test a future fix.
-const nodeVersion = process.versions.node;
-const nodeMajor = parseInt(nodeVersion.split('.')[0] ?? '0', 10);
-if (nodeMajor >= 25) {
-  process.stderr.write(buildNode25BlockBanner(nodeVersion) + '\n');
-  if (!process.env.CODEGRAPH_ALLOW_UNSAFE_NODE) {
+// Bun reports a Node compatibility version, not the version of a V8 runtime.
+if (process.versions.bun !== undefined) {
+  const reason = unsupportedBunReason();
+  if (reason) {
+    process.stderr.write(`[CodeGraph] ${reason}\n`);
     process.exit(1);
   }
-  // Override active — banner shown for visibility, continuing.
-}
-// Enforce the supported Node floor. `engines` in package.json only *warns* on
-// install (unless engine-strict), so hard-block here to actually keep users off
-// unsupported versions. Mirrors the 25+ block above. See package.json `engines`.
-if (nodeMajor < MIN_NODE_MAJOR) {
-  process.stderr.write(buildNodeTooOldBanner(nodeVersion) + '\n');
-  if (!process.env.CODEGRAPH_ALLOW_UNSAFE_NODE) {
-    process.exit(1);
+} else {
+  // Node >=25 can hit a fatal V8 WASM JIT allocator bug (#54, #81, #140).
+  // Also enforce the package.json engines floor, which npm only warns about.
+  const nodeVersion = process.versions.node;
+  const nodeMajor = parseInt(nodeVersion.split('.')[0] ?? '0', 10);
+  const banner = nodeMajor >= 25 ? buildNode25BlockBanner(nodeVersion)
+    : nodeMajor < MIN_NODE_MAJOR ? buildNodeTooOldBanner(nodeVersion) : undefined;
+  if (banner) {
+    process.stderr.write(banner + '\n');
+    if (!process.env.CODEGRAPH_ALLOW_UNSAFE_NODE) process.exit(1);
   }
-  // Override active — banner shown for visibility, continuing.
 }
 
 // Re-exec with V8's `--liftoff-only` if it isn't already set, so tree-sitter's
@@ -264,34 +261,12 @@ program.hook('preAction', (_thisCommand, actionCommand) => {
 
 /**
  * Resolve project path from argument or current directory
- * Walks up parent directories to find nearest initialized CodeGraph project
- * (must have .codegraph/codegraph.db, not just .codegraph/lessons.db)
+ * Walks up to the nearest .codegraph directory, stopping before HOME.
+ * A config-only workspace must not be skipped in favor of an ancestor index.
+ * Without a marker, use the requested path or the current directory.
  */
 function resolveProjectPath(pathArg?: string): string {
-  const absolutePath = path.resolve(pathArg || process.cwd());
-
-  // If exact path is initialized (has codegraph.db), use it
-  if (isInitialized(absolutePath)) {
-    return absolutePath;
-  }
-
-  // Walk up to find nearest parent with CodeGraph initialized
-  // Note: findNearestCodeGraphRoot finds any .codegraph folder, but we need one with codegraph.db
-  let current = absolutePath;
-  const root = path.parse(current).root;
-
-  while (current !== root) {
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
-
-    if (isInitialized(current)) {
-      return current;
-    }
-  }
-
-  // Not found - return original path (will fail later with helpful error)
-  return absolutePath;
+  return resolveWorkspaceRoot(pathArg || process.cwd());
 }
 
 /**
@@ -324,9 +299,10 @@ function formatDuration(ms: number): string {
  * Create a plain-text progress callback for --verbose mode.
  * No animations, no ANSI tricks — just timestamped lines to stdout.
  */
-function createVerboseProgress(): (progress: { phase: string; current: number; total: number; currentFile?: string }) => void {
+function createVerboseProgress(): (progress: IndexProgress) => void {
   let lastPhase = '';
   let lastPct = -1;
+  let lastDetail: string | undefined;
   const startTime = Date.now();
 
   return (progress) => {
@@ -335,8 +311,13 @@ function createVerboseProgress(): (progress: { phase: string; current: number; t
     if (progress.phase !== lastPhase) {
       lastPhase = progress.phase;
       lastPct = -1;
+      lastDetail = undefined;
       console.log(`[${elapsed}s] Phase: ${progress.phase}`);
     }
+    if (progress.detail && progress.detail !== lastDetail) {
+      console.log(`[${elapsed}s]   ${progress.detail}`);
+    }
+    lastDetail = progress.detail;
 
     if (progress.total > 0) {
       const pct = Math.floor((progress.current / progress.total) * 100);
@@ -806,7 +787,7 @@ async function readLastIndexRun(projectPath: string): Promise<{ unfinished: stri
  */
 async function runInit(
   projectPath: string,
-  options: { index?: boolean; force?: boolean; verbose?: boolean; yes?: boolean; localOnly?: boolean },
+  options: { index?: boolean; force?: boolean; verbose?: boolean; yes?: boolean; localOnly?: boolean; initialDirectories?: string[] },
 ): Promise<void> {
   const clack = await importESM('@clack/prompts');
 
@@ -816,7 +797,7 @@ async function runInit(
     // Refuse to index your home directory / a filesystem root — it pulls in
     // caches, other projects, and your whole tree (a multi-GB index + watcher
     // churn, and on pre-1.0 macOS a machine-crashing fd blowup, #845).
-    const unsafe = unsafeIndexRootReason(projectPath);
+    const unsafe = unsafeConfiguredIndexRootReason(projectPath);
     if (unsafe && !options.force) {
       clack.log.error(`Refusing to initialize in ${projectPath} — it looks like ${unsafe}.`);
       clack.log.info('Run this inside a specific project directory, or pass --force if you really mean to index everything under it.');
@@ -825,7 +806,21 @@ async function runInit(
       return;
     }
 
+    if (!options.force) {
+      const target = canonicalProjectRoot(projectPath);
+      const workspace = findNearestCodeGraphRoot(projectPath) ?? (target !== projectPath ? findNearestCodeGraphRoot(target) : null);
+      if (workspace && canonicalProjectRoot(workspace) !== target) {
+        throw new Error(`A parent CodeGraph workspace already exists at ${workspace}. ` +
+          'Use --force to create a separate index here, or run "codegraph index" from this directory to enroll it in the parent.');
+      }
+    }
+
     if (isInitialized(projectPath)) {
+      if (options.initialDirectories !== undefined) {
+        throw new Error('This workspace is already initialized. Use "codegraph config set directories" to change its scan roots.');
+      }
+      const { ensureWorkspaceConfig } = await import('../workspace-config');
+      ensureWorkspaceConfig(projectPath);
       // `.codegraph/` alone isn't a working index: a first run that was killed
       // or failed partway leaves it behind, and "Already initialized" then reads
       // like a setup that only needs a sync (#3228). Say how the last run ended,
@@ -860,6 +855,13 @@ async function runInit(
     if (hasSchemalessDb(projectPath)) {
       clack.log.warn(`Found a codegraph.db without the codegraph schema in ${getCodeGraphDir(projectPath)} (left by an interrupted init?) — rebuilding it.`);
     }
+    if (options.initialDirectories !== undefined) {
+      const { ensureWorkspaceConfig, editWorkspaceConfig } = await import('../workspace-config');
+      const directories = options.initialDirectories;
+      if (!ensureWorkspaceConfig(projectPath, directories)) {
+        editWorkspaceConfig(projectPath, () => ({ directories }));
+      }
+    }
     const { default: CodeGraph, getDatabasePath } = await loadCodeGraph();
     const cg = await CodeGraph.init(projectPath, { index: false });
     clack.log.success(`Initialized in ${projectPath}`);
@@ -890,9 +892,8 @@ async function runInit(
           return await cg.indexAll({ onProgress: createVerboseProgress(), verbose: true });
         }
         process.stdout.write(`${colors.dim}${getGlyphs().rail}${colors.reset}\n`);
-        const progress = createShimmerProgress();
-        const r = await cg.indexAll({ onProgress: progress.onProgress });
-        await progress.stop();
+        const progress = createShimmerProgress(projectPath);
+        const r = await cg.indexAll({ onProgress: progress.onProgress, activity: progress.activity }).finally(() => progress.stop());
         return r;
       } finally {
         supervision.stop();
@@ -907,7 +908,7 @@ async function runInit(
     // rather than leaving the user with a silent 0-node "Done". (#1156)
     // Under --yes the offer prints its one-line opt-in snippet instead of
     // prompting (same as a non-TTY run).
-    if (result.nodesCreated === 0) {
+    if (result.nodesCreated === 0 && options.initialDirectories === undefined) {
       await offerIndexIgnoredRepos(clack, projectPath, runIndex, { interactive: !options.yes });
     }
 
@@ -924,6 +925,38 @@ async function runInit(
   }
 }
 
+/** Only bare `index` from a descendant enrolls it in an ancestor workspace. */
+function nestedWorkspaceRoot(pathArg?: string): string | null {
+  if (pathArg) return null;
+  const cwd = process.cwd();
+  const root = findNearestCodeGraphRoot(cwd);
+  return root && path.relative(root, cwd) !== '' ? root : null;
+}
+
+async function registerFromCli(
+  start: string,
+  workspaceRoot: string,
+  options: { quiet?: boolean; verbose?: boolean }
+): Promise<void> {
+  try {
+    const { registerWorkspace } = await import('../workspace-registration');
+    const progress = !options.quiet && !options.verbose ? createShimmerProgress(workspaceRoot) : undefined;
+    const result = await registerWorkspace(start, {
+      allowInitialize: false,
+      onProgress: options.verbose && !options.quiet ? createVerboseProgress() : progress?.onProgress,
+      activity: progress?.activity,
+    }).finally(() => progress?.stop());
+    if (!options.quiet) {
+      const summary = result.added ? 'Registered' : 'Already registered';
+      const changes = result.filesAdded + result.filesModified;
+      info(`${summary} ${result.directory} in ${result.workspaceRoot} (${formatNumber(changes)} updated ${changes === 1 ? 'file' : 'files'}).`);
+    }
+  } catch (err) {
+    error(`Failed to register workspace directory: ${err instanceof Error ? err.message : String(err)}`);
+    process.exitCode = 1;
+  }
+}
+
 /**
  * codegraph init [path]
  */
@@ -931,13 +964,27 @@ program
   .command('init [path]')
   .description('Initialize CodeGraph in a project directory and build the initial index')
   .option('-i, --index', 'Deprecated: indexing now runs by default; flag accepted for backward compatibility')
-  .option('-f, --force', 'Initialize even if the path looks like your home directory or a filesystem root')
+  .option('-f, --force', 'Allow a separate nested index, or initialize at a home directory or filesystem root')
   .option('-v, --verbose', 'Show detailed worker lifecycle and memory info')
   .option('-y, --yes', 'Non-interactive: skip every prompt and take the defaults (for scripts / CI / container bootstraps)')
   .option('--local-only', 'Keep .codegraph/ out of git entirely: its .gitignore ignores itself too. Also converts an initialized project')
-  .action(async (pathArg: string | undefined, options: { index?: boolean; force?: boolean; verbose?: boolean; yes?: boolean; localOnly?: boolean }) => {
-    await runInit(path.resolve(pathArg || process.cwd()), options);
+  .option('--scan-directory <directory>', 'Add a workspace-relative initial scan directory; repeat for multiple roots',
+    (directory: string, directories: string[] = []) => [...directories, directory])
+  .option('--empty', 'Initialize an empty index with no selected scan directories')
+  .action(async (pathArg: string | undefined, options: {
+    index?: boolean; force?: boolean; verbose?: boolean; yes?: boolean; localOnly?: boolean;
+    scanDirectory?: string[]; empty?: boolean;
+  }) => {
+    if (options.empty && options.scanDirectory) {
+      error('Cannot combine --empty with --scan-directory.');
+      process.exitCode = 1;
+      return;
+    }
+    const initialDirectories = options.empty ? [] : options.scanDirectory;
+    await runInit(path.resolve(pathArg ?? process.cwd()), { ...options, initialDirectories });
   });
+
+registerConfigCommand(program);
 
 /**
  * codegraph uninit [path]
@@ -1006,32 +1053,40 @@ program
 program
   .command('index [path]')
   .description('Rebuild the full index from scratch (same result as a fresh init)')
+  .addOption(new Option('--reuse', 'Scan in place and reuse compatible unchanged files without replacing the database').conflicts('resume'))
+  .option('--resume', 'Recover a compatible interrupted index without replacing its database')
   .option('-f, --force', 'Index even if the path looks like your home directory or a filesystem root')
   .option('-q, --quiet', 'Suppress progress output')
   .option('-v, --verbose', 'Show detailed worker lifecycle and memory info')
-  .action(async (pathArg: string | undefined, options: { force?: boolean; quiet?: boolean; verbose?: boolean }) => {
-    // An EXPLICIT path names the project to rebuild — it is never a hint to go
-    // looking for one. resolveProjectPath walks up to the nearest initialized
-    // ancestor, which is right for `codegraph query` run from a subdirectory,
-    // but for a full re-index it silently rebuilt the parent's graph under a
-    // normal "Done" when <path> had no index of its own (#1524). Only a bare
-    // `codegraph index` (cwd) may resolve upward.
+  .action(async (pathArg: string | undefined, options: {
+    force?: boolean; quiet?: boolean; verbose?: boolean; reuse?: boolean; resume?: boolean;
+  }) => {
+    const ancestor = options.resume || options.reuse ? null : nestedWorkspaceRoot(pathArg);
+    if (ancestor) {
+      await registerFromCli(process.cwd(), ancestor, options);
+      return;
+    }
+    // An explicit path must name the workspace itself (#1524), not silently
+    // reach up to a different index. Only a cwd-based invocation can walk up.
     const projectPath = pathArg ? path.resolve(pathArg) : resolveProjectPath();
 
     try {
       // Don't (re)index your home directory / a filesystem root (#845). --force
       // doubles as the override.
-      const unsafe = unsafeIndexRootReason(projectPath);
+      const unsafe = unsafeConfiguredIndexRootReason(projectPath);
       if (unsafe && !options.force) {
         error(`Refusing to index ${projectPath} — it looks like ${unsafe}. Pass --force to override.`);
         process.exit(1);
       }
 
       if (!isInitialized(projectPath)) {
+        if (options.resume) {
+          throw new Error(`Nothing to resume in ${projectPath}: no initialized database. Run "codegraph init" first.`);
+        }
         error(`CodeGraph not initialized in ${projectPath}`);
         const ancestor = pathArg ? resolveProjectPath(pathArg) : projectPath;
         if (ancestor !== projectPath) {
-          info(`The nearest initialized project is ${ancestor} — pass that path to rebuild it, or run "codegraph init" in ${projectPath} to index it on its own.`);
+          info(`The nearest workspace is ${ancestor} — pass that path to rebuild it, or run "codegraph init --force" in ${projectPath} to create a separate index.`);
         } else {
           info('Run "codegraph init" first');
         }
@@ -1052,74 +1107,84 @@ program
           throw new Error(await daemonStopFailureMessage(realRoot, daemonStop));
         }
 
-        // Keep the writer slot through recreation AND indexing. A reconnecting
-        // proxy/daemon must not open the replacement database halfway through.
+        // Keep the writer slot through indexing. A reconnecting proxy or
+        // daemon must not race a rebuild or open a half-replaced database.
         const writer = tryAcquireWriterLock(projectPath, 'rebuild');
         if (writer.kind === 'taken') throw new Error(writerLockHeldMessage(writer.existing, writer.pidPath));
         try {
           const { default: CodeGraph, getDatabasePath } = await loadCodeGraph();
-          // `index` is a FULL re-index — identical to a fresh `init`. RECREATE the
-          // database from scratch (discard .codegraph/codegraph.db + its WAL) rather
-          // than opening the old graph and DELETE-ing every row. The clear-then-index
-          // approach reported "0 nodes" without the clear (#874); the recreate keeps
-          // that fixed AND avoids the failure mode where, on a large or pre-fix
-          // poisoned index, the per-row FTS delete churn wedged the main thread long
-          // enough to trip the liveness watchdog before scanning even began (#1067).
-          // recreate() hands back a fresh, empty instance — no clear() needed. For
-          // fast incremental updates use `sync`.
-          const cg = await CodeGraph.recreate(projectPath);
-
-          // Supervise the indexer: self-terminate if orphaned (parent shim killed)
-          // or if the main thread wedges — neither was guarded on this path (#999).
-          // The DB + WAL paths let the liveness watchdog tell a slow store on
-          // degraded storage from a true wedge (#1231).
           const dbPath = getDatabasePath(projectPath);
-          const supervision = installCommandSupervision('index', { progressPaths: [dbPath, `${dbPath}-wal`] });
-          try {
-            if (options.quiet) {
-              // Quiet mode: no UI, just run against the freshly-recreated graph.
-              const result = await cg.indexAll();
-              if (!result.success) process.exit(1);
-              return;
-            }
-
-            const clack = await importESM('@clack/prompts');
-            clack.intro('Indexing project');
-
-            // A closure so a re-index (after opting gitignored child repos in, #1156)
-            // renders identically. Supervision already wraps the whole command.
-            const renderIndex = async (): Promise<IndexResult> => {
-              if (options.verbose) {
-                return await cg.indexAll({ onProgress: createVerboseProgress(), verbose: true });
+          if (options.resume) {
+            const supervision = installCommandSupervision('index', { progressPaths: [dbPath, `${dbPath}-wal`] });
+            try {
+              if (options.quiet) {
+                await CodeGraph.resumeIndex(projectPath);
+                return;
               }
-              process.stdout.write(`${colors.dim}${getGlyphs().rail}${colors.reset}\n`);
-              const progress = createShimmerProgress();
-              const r = await cg.indexAll({ onProgress: progress.onProgress });
-              await progress.stop();
-              return r;
-            };
-
-            const result = await renderIndex();
-
-            printIndexResult(clack, result, projectPath);
-            await recordIndexTelemetry(cg, result);
-
-            // Empty graph at a git super-repo → likely `.gitignore`d child repos;
-            // name them and offer to opt in instead of a silent 0-node result (#1156).
-            let finalResult = result;
-            if (result.nodesCreated === 0) {
-              finalResult = (await offerIndexIgnoredRepos(clack, projectPath, renderIndex, { interactive: true })) ?? result;
+              const clack = await importESM('@clack/prompts');
+              clack.intro('Resuming interrupted index');
+              if (options.verbose) {
+                await CodeGraph.resumeIndex(projectPath, { onProgress: createVerboseProgress(), verbose: true });
+              } else {
+                process.stdout.write(`${colors.dim}${getGlyphs().rail}${colors.reset}\n`);
+                const progress = createShimmerProgress(projectPath);
+                await CodeGraph.resumeIndex(projectPath, {
+                  onProgress: progress.onProgress, activity: progress.activity,
+                }).finally(() => progress.stop());
+              }
+              clack.outro('Done');
+            } finally {
+              supervision.stop();
             }
-
-            if (!finalResult.success) {
-              process.exit(1);
-            }
-
-            clack.outro('Done');
-          } finally {
-            supervision.stop();
-            cg.destroy();
+            return;
           }
+          // Without --reuse, replace the database instead of paying per-row
+          // delete/FTS churn to recover a bad index (#1067). Both modes hold
+          // the shared index lock from before open/replacement until close.
+          const withIndex = options.reuse ? CodeGraph.withInPlaceIndex : CodeGraph.withRecreatedIndex;
+          await withIndex(projectPath, async (cg, index) => {
+            // The DB + WAL paths let supervision distinguish a slow store
+            // on degraded storage from a wedged writer (#1231).
+            const supervision = installCommandSupervision('index', { progressPaths: [dbPath, `${dbPath}-wal`] });
+            try {
+              if (options.quiet) {
+                if (!(await index()).success) process.exitCode = 1;
+                return;
+              }
+
+              const clack = await importESM('@clack/prompts');
+              clack.intro(options.reuse ? 'Reindexing project in place' : 'Indexing project');
+
+              // A closure so a re-index after opting gitignored child repos in
+              // (#1156) renders identically.
+              const renderIndex = async (): Promise<IndexResult> => {
+                if (options.verbose) {
+                  return await index({ onProgress: createVerboseProgress(), verbose: true });
+                }
+                process.stdout.write(`${colors.dim}${getGlyphs().rail}${colors.reset}\n`);
+                const progress = createShimmerProgress(projectPath);
+                return await index({ onProgress: progress.onProgress, activity: progress.activity }).finally(() => progress.stop());
+              };
+
+              const result = await renderIndex();
+              printIndexResult(clack, result, projectPath);
+              await recordIndexTelemetry(cg, result);
+
+              // The zero-node hint is only meaningful on a fresh rebuild;
+              // a compatible in-place run can have zero net new nodes.
+              const finalResult = !options.reuse && result.nodesCreated === 0
+                ? (await offerIndexIgnoredRepos(clack, projectPath, renderIndex, { interactive: true })) ?? result
+                : result;
+              if (!finalResult.success) {
+                process.exitCode = 1;
+                return;
+              }
+
+              clack.outro('Done');
+            } finally {
+              supervision.stop();
+            }
+          });
         } finally {
           releaseWriterLock(projectPath);
         }
@@ -1130,7 +1195,7 @@ program
       // The rebuild now takes the write lock before it replaces the database,
       // so a busy lock is reported here instead of from indexAll's result.
       if (err instanceof LockUnavailableError) {
-        if (!options.quiet) error(err.message);
+        error(err.message);
         process.exit(1);
       }
       error(`Failed to index: ${err instanceof Error ? err.message : String(err)}`);
@@ -1145,7 +1210,9 @@ program
   .command('sync [path]')
   .description('Sync changes since last index')
   .option('-q, --quiet', 'Suppress output (for git hooks)')
-  .action(async (pathArg: string | undefined, options: { quiet?: boolean }) => {
+  .option('--verify-content', 'Check file contents even when size and modification time match')
+  .addOption(new Option('--background', 'Honor the workspace background policy (managed Git hooks)').hideHelp())
+  .action(async (pathArg: string | undefined, options: { quiet?: boolean; background?: boolean; verifyContent?: boolean }) => {
     const projectPath = resolveProjectPath(pathArg);
 
     try {
@@ -1160,8 +1227,20 @@ program
       const cg = await CodeGraph.open(projectPath);
 
       try {
+        const { verifyContent } = options;
+        const ensureVerified = ({ failedFilePaths }: SyncResult) => {
+          if (verifyContent && failedFilePaths?.length) {
+            throw new Error(`Could not verify ${formatNumber(failedFilePaths.length)} source file(s): ${samplePaths(failedFilePaths)}. Retry with --verify-content.`);
+          }
+        };
+        const syncWithoutProgress = async () => ensureVerified(await cg.sync({ verifyContent }));
+        if (options.background) {
+          const { runBackgroundSync } = await import('../sync/background-sync');
+          await runBackgroundSync(projectPath, syncWithoutProgress, { lastIndexedAt: cg.getLastIndexedAt() });
+          return;
+        }
         if (options.quiet) {
-          await cg.sync();
+          await syncWithoutProgress();
           return;
         }
 
@@ -1169,14 +1248,17 @@ program
         clack.intro('Syncing CodeGraph');
 
         process.stdout.write(`${colors.dim}${getGlyphs().rail}${colors.reset}\n`);
-        const progress = createShimmerProgress();
+        const progress = createShimmerProgress(projectPath);
 
         const result = await cg.sync({
           onProgress: progress.onProgress,
+          activity: progress.activity,
+          verifyContent,
         }).finally(() => progress.stop());
+        ensureVerified(result);
 
         const totalChanges = result.filesAdded + result.filesModified + result.filesRemoved;
-        // Sync re-reads changed files only, so a file left alone keeps what an
+        // Sync re-extracts changed files only, so a file left alone keeps what an
         // older engine extracted from it, and the index isn't up to date however
         // little changed. It warns and carries on: the git hooks discard this
         // output, so a refusal would quietly stop them after every upgrade.
@@ -1822,13 +1904,8 @@ program
       const proseWords = keyworded ? [] : extractProseCandidates(prompt);
       if (!keyworded && codeTokens.length === 0 && proseWords.length === 0) { gate('noop-shape'); return; }
 
-      // Decide what to inject, shaped by WHERE the index(es) are: the nearest
-      // indexed ancestor of cwd, or — when cwd is an un-indexed workspace root
-      // whose indexed project(s) live in sub-dirs (the monorepo case, #964) —
-      // the sub-project the prompt points at, plus a `projectPath` nudge for any
-      // others. Without the down-scan the hook injected nothing at a monorepo
-      // root (it only walked up), so the validated adoption lever never fired
-      // exactly where the agent most needs it.
+      // Use the nearest workspace marker or cwd itself. The hook remains
+      // silent while that workspace is uninitialized, even if children have indexes.
       const plan = planFrontload(String(input.cwd || process.cwd()), prompt);
       if (!plan.exploreRoot && plan.nudgeProjects.length === 0) { gate('noop-no-index'); return; } // nothing reachable — the agent's normal tools apply
 
@@ -2531,7 +2608,8 @@ program
   .option('--no-watch', 'Disable the file watcher (no auto-sync; useful on slow filesystems like WSL2 /mnt drives)')
   .option('--no-telemetry', 'Send no usage telemetry from this server (same as CODEGRAPH_TELEMETRY=0)')
   .action(async (options: { path?: string; mcp?: boolean; watch?: boolean; telemetry?: boolean }) => {
-    const projectPath = options.path ? resolveProjectPath(options.path) : undefined;
+    // Preserve the start path for registration; MCP selects its workspace.
+    const projectPath = options.path ? path.resolve(options.path) : undefined;
 
     // Commander sets watch=false when --no-watch is passed. Route it through
     // the same env-var chokepoint the watcher and MCP server already honor.

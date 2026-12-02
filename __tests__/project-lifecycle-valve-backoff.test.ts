@@ -28,6 +28,7 @@ function fakeGraph(fail: (call: number) => Error | null) {
     get syncCalls() { return calls; },
     watch: () => false,
     isWatching: () => false,
+    isWatcherPausedByConfig: () => false,
     isIndexing: () => false,
     hasPendingIndexRecovery: () => false,
     close: () => {},
@@ -54,6 +55,8 @@ describe('catch-up retries after the WAL valve stops it (#3273)', () => {
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-valve-backoff-')));
     const cg = await CodeGraph.init(root);
     cg.close();
+    // Exercise the legacy retry cadence unless a case configures it explicitly.
+    fs.writeFileSync(path.join(root, '.codegraph', 'config.yaml'), 'directories: [.]\n');
     stderr = [];
     vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
       stderr.push(String(chunk));
@@ -111,6 +114,25 @@ describe('catch-up retries after the WAL valve stops it (#3273)', () => {
       expect(graph.syncCalls).toBe(1);
       expect(stderr.join('')).not.toContain('Trying again in');
       await vi.advanceTimersByTimeAsync(1100);
+      expect(graph.syncCalls).toBe(2);
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it('honors the configured timer cadence and does not let tool calls bypass WAL backoff', async () => {
+    fs.writeFileSync(path.join(root, '.codegraph', 'config.yaml'), 'background:\n  intervalSeconds: 8\n');
+    const graph = fakeGraph((call) => (call === 1 ? valveAbort() : null));
+    const lease = acquireProject(root, () => graph as unknown as CodeGraph, {});
+    try {
+      await lease.ready();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await lease.ready();
+      expect(graph.syncCalls).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(graph.syncCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_000);
       expect(graph.syncCalls).toBe(2);
     } finally {
       await lease.release();
