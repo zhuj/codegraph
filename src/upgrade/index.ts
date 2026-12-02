@@ -245,6 +245,9 @@ export function parseSemver(version: string): Semver | null {
   };
 }
 
+// Only a full tag may reach an installation command or a release path.
+const RELEASE_VERSION = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
 /** Returns >0 if a>b, <0 if a<b, 0 if equal. Throws on unparseable input. */
 export function compareVersions(a: string, b: string): number {
   const sa = parseSemver(a);
@@ -425,6 +428,7 @@ export async function runUpgrade(opts: UpgradeOptions, deps: UpgradeDeps): Promi
   let latest: string;
   try {
     latest = normalizeVersion(opts.version || (await deps.resolveLatest()));
+    if (!RELEASE_VERSION.test(latest)) throw new Error('Invalid release version; expected X.Y.Z or vX.Y.Z.');
   } catch (err) {
     deps.error(err instanceof Error ? err.message : String(err));
     return 1;
@@ -556,7 +560,7 @@ export function verifyResolvedVersion(latest: string, deps: UpgradeDeps): Versio
   // `codegraph --version` prints the bare version; take the last non-empty
   // line so a stray runtime warning above it can't spoil the parse.
   const reported = probe.stdout.trim().split(/\r?\n/).pop()?.trim() ?? '';
-  if (!parseSemver(reported)) return 'inconclusive';
+  if (!RELEASE_VERSION.test(reported)) return 'inconclusive';
   return compareVersions(reported, latest) === 0 ? 'match' : 'mismatch';
 }
 
@@ -578,7 +582,7 @@ function reportResolvedVersion(latest: string, deps: UpgradeDeps): VersionProbe 
   // reported as an upgrade (#2477).
   if (method.kind === 'npm' && method.scope === 'local') {
     const installed = method.root ? readInstalledVersion(method.root) : null;
-    if (installed && parseSemver(installed) && compareVersions(installed, latest) === 0) {
+    if (installed && RELEASE_VERSION.test(installed.trim()) && compareVersions(installed, latest) === 0) {
       deps.log(c.green(`✓ ${method.root} now has CodeGraph ${latest}.`));
     } else if (installed) {
       deps.warn(`npm finished, but ${method.root} still has CodeGraph ${normalizeVersion(installed)}.`);

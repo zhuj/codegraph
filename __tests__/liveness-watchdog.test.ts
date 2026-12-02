@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import {
   parseWatchdogTimeoutMs,
@@ -43,6 +44,44 @@ describe('installMainThreadWatchdog opt-out', () => {
       else process.env.CODEGRAPH_NO_WATCHDOG = prev;
     }
   });
+});
+
+const bun = process.env.CODEGRAPH_TEST_BUN;
+it.runIf(bun !== undefined)('starts the Bun watchdog without loading dotenv from its temporary cwd', () => {
+  if (!bun) throw new Error('CODEGRAPH_TEST_BUN must name an installed Bun binary');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-bun-watchdog-'));
+  try {
+    fs.writeFileSync(path.join(cwd, '.env'), 'CG_WATCHDOG_DOTENV=from-file\nCG_WATCHDOG_EXPLICIT=from-file\n');
+    // Keep the watchdog's real spawn prefix and cwd, but also run an env
+    // probe in place of its opaque inline script to observe the child runtime.
+    const body = `
+      const cp = require('child_process');
+      const spawn = cp.spawn;
+      cp.spawn = (executable, args, options) => {
+        const probe = cp.spawnSync(executable, [
+          ...args.slice(0, args.indexOf('-e') + 1),
+          'console.log(JSON.stringify({ dotenv: process.env.CG_WATCHDOG_DOTENV ?? null, explicit: process.env.CG_WATCHDOG_EXPLICIT ?? null }))',
+        ], { cwd: options.cwd, encoding: 'utf8', timeout: 5000 });
+        if (probe.status !== 0) throw new Error(probe.error?.message || probe.stderr);
+        process.stdout.write(probe.stdout);
+        return spawn(executable, args, options);
+      };
+      const watchdog = require(${JSON.stringify(path.resolve(__dirname, '../src/mcp/liveness-watchdog.ts'))}).installMainThreadWatchdog();
+      if (!watchdog) throw new Error('Watchdog did not start');
+      watchdog.stop();
+    `;
+    const result = spawnSync(bun, ['--no-env-file', '-e', body], {
+      env: {
+        ...process.env, TMPDIR: cwd, TEMP: cwd, TMP: cwd, CODEGRAPH_NO_WATCHDOG: '0',
+        CG_WATCHDOG_DOTENV: undefined, CG_WATCHDOG_EXPLICIT: 'from-process',
+      },
+      encoding: 'utf8', timeout: 10_000,
+    });
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ dotenv: null, explicit: 'from-process' });
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 });
 
 /**

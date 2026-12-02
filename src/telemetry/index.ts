@@ -52,6 +52,7 @@ const MAX_EVENTS_PER_REQUEST = 100;
 const DEFAULT_FLUSH_TIMEOUT_MS = 1500;
 /** A crashed sender's claimed file is merged back after this long. */
 const STALE_CLAIM_MS = 60 * 60_000;
+const CLAIM_FILE = /^telemetry-queue\.sending\.\d+\.jsonl$/;
 
 export type UsageKind = 'mcp_tool' | 'cli_command';
 export type LifecycleEvent = 'install' | 'index' | 'uninstall';
@@ -370,8 +371,8 @@ export class Telemetry {
 
   /**
    * Resolution order (first match wins) — keep in sync with TELEMETRY.md:
-   * DO_NOT_TRACK=1 > CODEGRAPH_TELEMETRY=0|1 > development build (off) >
-   * explicit stored choice > off.
+   * DO_NOT_TRACK > CODEGRAPH_TELEMETRY > development build (off) >
+   * explicit stored choice > default off.
    * A legacy default-on notice is not consent, and an environment override
    * must not silently opt future processes in after that variable is removed.
    */
@@ -400,10 +401,9 @@ export class Telemetry {
       this.clearPending();
       return { enabled: false, decidedBy: 'dev-build', machineId, configPath: this.configPath };
     }
-    if (config) {
-      const on = config.enabled && explicitChoice;
-      if (!on) this.clearPending();
-      return { enabled: on, decidedBy: 'config', machineId, configPath: this.configPath };
+    if (explicitChoice) {
+      if (!config.enabled) this.clearPending();
+      return { enabled: config.enabled, decidedBy: 'config', machineId, configPath: this.configPath };
     }
     this.clearPending();
     return { enabled: false, decidedBy: 'default', machineId, configPath: this.configPath };
@@ -424,7 +424,10 @@ export class Telemetry {
       (existing.consent_source === 'cli' || existing.consent_source === 'installer');
     // An old default-on queue must never become sendable merely because the
     // user opts in now. Explicit consent applies to future collection only.
-    if (!enabled || !hadConsent) this.discardQueuedData();
+    if (!enabled || !hadConsent) {
+      const discarded = this.discardQueuedData();
+      if (enabled && !discarded) return;
+    }
     this.writeConfig({
       enabled,
       machine_id: enabled ? (hadConsent && existing.machine_id ? existing.machine_id : randomUUID()) : null,
@@ -488,7 +491,7 @@ export class Telemetry {
     try {
       this.persistSync();
       this.recoverStaleClaims();
-      let identity = this.getStatus().machineId;
+      const identity = this.getStatus().machineId;
       const claim = this.claimQueue();
       if (!claim) return;
       const { claimPath } = claim;
@@ -511,8 +514,7 @@ export class Telemetry {
           try { fs.rmSync(claimPath, { force: true }); } catch { /* fail silent */ }
           return;
         }
-        this.firstRunNotice();
-        identity = this.getStatus().machineId;
+        this.firstRunNotice(identity);
         failed = await this.send(sendable, timeoutMs, identity);
       }
       // Whatever didn't go out returns to the queue (append — writers may
@@ -554,16 +556,21 @@ export class Telemetry {
     this.events = [];
   }
 
-  private discardQueuedData(): void {
+  private discardQueuedData(): boolean {
     this.clearPending();
     try {
       // Claimed data must not reappear on a later opt-in/crash recovery.
+      let discarded = true;
       for (const name of fs.readdirSync(this.dir)) {
-        if (name === 'telemetry-queue.jsonl' || /^telemetry-queue\.sending\.\d+\.jsonl$/.test(name)) {
-          try { fs.rmSync(path.join(this.dir, name), { force: true }); } catch { /* fail silent */ }
+        if (name === 'telemetry-queue.jsonl' || CLAIM_FILE.test(name)) {
+          try { fs.rmSync(path.join(this.dir, name), { force: true }); } catch { discarded = false; }
         }
       }
-    } catch { /* fail silent */ }
+      return discarded;
+    } catch (error) {
+      // Absent state has nothing to discard; other read failures do not prove that.
+      return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+    }
   }
 
   /**
@@ -578,21 +585,22 @@ export class Telemetry {
     const config = this.readConfig();
     const explicitChoice = config?.consent_source === 'cli' || config?.consent_source === 'installer';
     if ((explicitChoice || config?.consent_source === 'environment') && config?.machine_id) return true;
-    this.discardQueuedData();
+    if (!this.discardQueuedData()) return false;
     this.writeConfig({
-      enabled: explicitChoice ? config!.enabled : false,
+      enabled: explicitChoice ? config.enabled : false,
       machine_id: randomUUID(),
-      consent_source: explicitChoice ? config!.consent_source : 'environment',
-      first_run_notice_shown: explicitChoice ? config!.first_run_notice_shown : false,
+      consent_source: explicitChoice ? config.consent_source : 'environment',
+      first_run_notice_shown: explicitChoice ? config.first_run_notice_shown : false,
       updated_at: this.now().toISOString(),
     });
     // Fail closed if the consent state could not be persisted.
-    return this.isEnabled() && this.getStatus().machineId !== null;
+    const status = this.getStatus();
+    return status.enabled && status.machineId !== null;
   }
 
   private canUseIdentity(identity: string | null): boolean {
     const status = this.getStatus();
-    return status.enabled && status.machineId === identity;
+    return identity !== null && status.enabled && status.machineId === identity;
   }
 
   private readConfig(): ConfigFile | null {
@@ -630,10 +638,10 @@ export class Telemetry {
    * Explain an explicit environment opt-in once, before the first send.
    * Interactive installs and the CLI record their choice explicitly.
    */
-  private firstRunNotice(): void {
+  private firstRunNotice(identity: string | null): void {
     if (!this.isEnabled()) return;
     const config = this.readConfig();
-    if (!config?.machine_id || config.first_run_notice_shown) return;
+    if (!config?.machine_id || config.machine_id !== identity || config.first_run_notice_shown) return;
     this.writeConfig({
       ...config,
       first_run_notice_shown: true,
@@ -707,7 +715,7 @@ export class Telemetry {
       if (!this.canUseIdentity(identity)) return;
       const cutoff = this.now().getTime() - STALE_CLAIM_MS;
       for (const name of fs.readdirSync(this.dir)) {
-        if (!name.startsWith('telemetry-queue.sending.')) continue;
+        if (!CLAIM_FILE.test(name)) continue;
         const full = path.join(this.dir, name);
         try {
           if (fs.statSync(full).mtimeMs < cutoff) {

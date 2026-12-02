@@ -709,7 +709,10 @@ describe('Shared MCP daemon (issue #411)', () => {
     const pidPath = path.join(realRoot, '.codegraph', 'daemon.pid');
     fs.writeFileSync(pidPath, `${process.pid}\n`);
 
-    const server = spawnServer(tempDir, { CODEGRAPH_DAEMON_IDLE_TIMEOUT_MS: '15000' });
+    const server = spawnServer(tempDir, {
+      CODEGRAPH_DAEMON_IDLE_TIMEOUT_MS: '15000',
+      CODEGRAPH_TELEMETRY: '0',
+    });
     servers.push(server);
     sendInitialize(server.child, `file://${tempDir}`, 1);
     const response = await waitFor(() => findResponse(server.stdout, 1), 12000);

@@ -66,6 +66,7 @@ import {
   type WriterLockInfo,
 } from './writer-lock';
 import { registerDaemon, deregisterDaemon } from './daemon-registry';
+import { getTelemetry } from '../telemetry';
 
 /** Default idle linger after the last client disconnects. */
 const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
@@ -220,6 +221,7 @@ export interface DaemonHello {
   pid: number;       // daemon pid (informational; for `ps` debugging)
   socketPath: string; // echoed back so the proxy can log it
   protocol: 1;       // bump if the hello shape changes
+  sessionTelemetryOptOut?: 1; // optional: older clients ignore it
 }
 
 /**
@@ -243,6 +245,8 @@ export interface DaemonClientHello {
    * See `./daemon-proof`.
    */
   challenge?: string;
+  /** Veto telemetry on this connection only. Never enables telemetry. */
+  noTelemetry?: true;
 }
 
 /** What a client-hello tells the daemon about the client. */
@@ -250,6 +254,13 @@ interface ClientHelloPeers {
   pid: number | null;
   hostPid: number | null;
   challenge?: string;
+  noTelemetry?: true;
+}
+
+/** Bind the proof to an applied veto without changing the legacy proof. The
+ * NUL suffix cannot be part of a socket path that a legacy daemon signs. */
+export function daemonSessionProofPath(socketPath: string, noTelemetry: boolean): string {
+  return noTelemetry ? `${socketPath}\0no-telemetry\0` : socketPath;
 }
 
 export interface DaemonStartResult {
@@ -290,6 +301,7 @@ export class Daemon {
   private rootGoneGraceMs: number;
   private engine: MCPEngine;
   private stopping = false;
+  private telemetryStarted = false;
   private socketPath: string;
   private pidPath: string;
   /** The launcher holding the writer slot for this daemon, when it replaced an older one (#2335). */
@@ -532,6 +544,7 @@ export class Daemon {
       pid: process.pid,
       socketPath: this.socketPath,
       protocol: 1,
+      sessionTelemetryOptOut: 1,
     };
     socket.write(JSON.stringify(hello) + '\n');
 
@@ -539,14 +552,19 @@ export class Daemon {
     // peer pids, then hand the socket to the session. Fail-safe: any problem —
     // timeout, a non-hello first line, an early close — yields null pids and we
     // fall back to the socket-close lifecycle exactly as before (#692).
-    void readClientHello(socket).then(({ challenge, ...peers }) => {
+    void readClientHello(socket).then(({ challenge, noTelemetry, ...peers }) => {
       if (this.stopping || socket.destroyed) { socket.destroy(); return; }
       // A client that asked gets its proof before the session's first byte.
-      if (challenge !== undefined) this.answerChallenge(socket, challenge);
+      if (challenge !== undefined) this.answerChallenge(socket, challenge, noTelemetry === true);
       const transport = new SocketTransport(socket);
       const session = new MCPSession(transport, this.engine, {
         explicitProjectPath: this.projectRoot,
+        noTelemetry,
       });
+      if (!noTelemetry && !this.telemetryStarted) {
+        this.telemetryStarted = true;
+        getTelemetry().startInterval();
+      }
       transport.onClose(() => this.dropClient(session));
       this.clients.add(session);
       this.clientPeers.set(session, peers);
@@ -565,9 +583,9 @@ export class Daemon {
    * its socket before it sends anything. `null` when no key only this user can
    * read can be had: the client then treats this daemon as none.
    */
-  private answerChallenge(socket: net.Socket, challenge: string): void {
+  private answerChallenge(socket: net.Socket, challenge: string, noTelemetry: boolean): void {
     const key = daemonKey();
-    const proof = key ? daemonProof(key, challenge, this.socketPath) : null;
+    const proof = key ? daemonProof(key, challenge, daemonSessionProofPath(this.socketPath, noTelemetry)) : null;
     try { socket.write(JSON.stringify({ codegraph_proof: proof }) + '\n'); } catch { /* the client hung up */ }
   }
 
@@ -1097,19 +1115,20 @@ function resolveRootGoneGraceMs(): number {
  */
 export function parseClientHelloLine(
   line: string,
-): { pid: number; hostPid: number | null; challenge?: string } | null {
+): (ClientHelloPeers & { pid: number }) | null {
   let parsed: unknown;
   try { parsed = JSON.parse(line); } catch { return null; }
   if (!parsed || typeof parsed !== 'object') return null;
   const o = parsed as Record<string, unknown>;
   if (o.codegraph_client !== 1 || typeof o.pid !== 'number') return null;
-  const peers: { pid: number; hostPid: number | null; challenge?: string } = {
+  const peers: ClientHelloPeers & { pid: number } = {
     pid: o.pid,
     hostPid: typeof o.hostPid === 'number' ? o.hostPid : null,
   };
   if (typeof o.challenge === 'string' && o.challenge.length > 0 && o.challenge.length <= MAX_CHALLENGE_LENGTH) {
     peers.challenge = o.challenge;
   }
+  if (o.noTelemetry === true) peers.noTelemetry = true;
   return peers;
 }
 

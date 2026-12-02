@@ -488,6 +488,35 @@ function decodeEncodedCommand(args: string[]): string {
 }
 
 describe('runUpgrade', () => {
+  it.each<InstallMethod>([
+    { kind: 'npm', scope: 'global' },
+    { kind: 'bundle', os: 'unix', bundleRoot: '/x/codegraph/current', installDir: '/x/codegraph' },
+  ])('does not spawn an installer with a malformed target version (%j)', async (method) => {
+    const { deps, calls } = makeDeps({ method, currentVersion: '0.9.8', platform: 'linux' });
+    expect(await runUpgrade({ version: '0.9.9 extra' }, deps)).toBe(1);
+    expect(calls.errors.join('\n')).toMatch(/invalid release version/i);
+    expect(calls.runs).toEqual([]);
+    expect(calls.captures).toEqual([]);
+  });
+
+  it('rejects a malformed release tag returned by the version provider', async () => {
+    const { deps, calls } = makeDeps({
+      method: { kind: 'npm', scope: 'global' }, currentVersion: '0.9.8',
+      resolveLatest: async () => 'v0.9.9/preview',
+    });
+    expect(await runUpgrade({}, deps)).toBe(1);
+    expect(calls.runs).toEqual([]);
+    expect(calls.errors.join('\n')).toMatch(/invalid release version/i);
+  });
+
+  it('accepts a pinned prerelease with build metadata', async () => {
+    const { deps, calls } = makeDeps({
+      method: { kind: 'npm', scope: 'global' }, currentVersion: '0.9.8',
+    });
+    expect(await runUpgrade({ version: 'v0.9.9-rc.2+build.1' }, deps)).toBe(0);
+    expect(calls.runs[0].args).toContain(`${NPM_PACKAGE}@0.9.9-rc.2+build.1`);
+  });
+
   it('does nothing when already up to date', async () => {
     const { deps, calls } = makeDeps({ method: { kind: 'npm', scope: 'global' }, currentVersion: '0.9.9' });
     const code = await runUpgrade({}, deps);

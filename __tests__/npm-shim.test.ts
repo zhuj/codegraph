@@ -153,8 +153,8 @@ describe('npm-shim exit status (#3277)', () => {
 describe('npm-shim Windows bundle resolution', () => {
   describe.each(['package', 'cache'])('from the %s', (source) => {
     it.each([
-      { runtimes: ['bun.exe'], executable: 'bun.exe', flags: [] },
-      { runtimes: ['node.exe', 'bun.exe'], executable: 'bun.exe', flags: [] },
+      { runtimes: ['bun.exe'], executable: 'bun.exe', flags: ['--no-env-file'] },
+      { runtimes: ['node.exe', 'bun.exe'], executable: 'bun.exe', flags: ['--no-env-file'] },
       { runtimes: ['node.exe'], executable: 'node.exe', flags: [
         '--liftoff-only', '--disable-warning=ExperimentalWarning', '--max-semi-space-size=16',
       ] },

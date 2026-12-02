@@ -133,7 +133,7 @@ describe('Telemetry', () => {
     });
 
     it('can be switched on for a test of telemetry itself, and DO_NOT_TRACK still wins', () => {
-      expect(make({ devBuild: true, env: { CODEGRAPH_TELEMETRY: '1' } }).getStatus()).toMatchObject({
+      expect(make({ devBuild: true, env: { CODEGRAPH_TELEMETRY: 'true' } }).getStatus()).toMatchObject({
         enabled: true,
         decidedBy: 'CODEGRAPH_TELEMETRY',
       });
@@ -191,7 +191,7 @@ describe('Telemetry', () => {
   });
 
   describe('off is off', () => {
-    it.each([undefined, '0', 'false', 'yes', 'no', 'invalid'])('without explicit opt-in (%s): records nothing, sends nothing, creates no files', async value => {
+    it.each([undefined, '', '0', 'false', 'yes', 'no', 'invalid'])('without explicit opt-in (%s): records nothing, sends nothing, creates no files', async value => {
       const fetchSpy = mockFetch(calls);
       const t = make({ env: { CODEGRAPH_TELEMETRY: value }, fetchImpl: fetchSpy });
       t.recordUsage('mcp_tool', 'codegraph_explore', true);
@@ -217,7 +217,7 @@ describe('Telemetry', () => {
       t.startInterval();
       await t.flushNow();
       t.stopInterval();
-      expect(t.getStatus()).toMatchObject({ enabled: false, machineId: null });
+      expect(t.getStatus()).toMatchObject({ enabled: false, decidedBy: 'default', machineId: null });
       expect(t.hasStoredChoice()).toBe(false);
       expect(fs.readFileSync(t.queuePath, 'utf8')).toBe(before);
       expect(calls).toEqual([]);
@@ -253,6 +253,20 @@ describe('Telemetry', () => {
       expect(calls).toHaveLength(1);
       expect(calls[0]!.body.events).toEqual([{ event: 'index', ts: nowValue.toISOString(), props: { current: true } }]);
       expect(make().isEnabled()).toBe(false);
+    });
+
+    it.each(['cli', 'environment'])('does not start %s consent if an old claim cannot be removed', async source => {
+      const t = make({ env: source === 'environment' ? { CODEGRAPH_TELEMETRY: '1' } : {} });
+      const claim = path.join(dir, 'telemetry-queue.sending.99999.jsonl');
+      // Deleting this claim with the file-only cleanup fails on every platform.
+      fs.mkdirSync(claim);
+      fs.writeFileSync(t.queuePath, JSON.stringify({ v: 2, ev: 'install', ts: nowValue.toISOString(), props: {} }) + '\n');
+      if (source === 'cli') t.setEnabled(true, 'cli');
+      t.recordLifecycle('index', {});
+      await t.flushNow();
+      expect(t.getStatus().machineId).toBeNull();
+      expect(fs.existsSync(t.configPath)).toBe(false);
+      expect(calls).toEqual([]);
     });
 
     it('turning telemetry off deletes buffered unsent data', () => {
@@ -294,7 +308,28 @@ describe('Telemetry', () => {
       expect(config.machine_id).toMatch(/^[0-9a-f-]{36}$/);
       expect(config.consent_source).toBe('environment');
       expect(config.enabled).toBe(false);
-      expect(make().isEnabled()).toBe(false); // Removing the env override restores the default.
+      const release = make();
+      expect(release.getStatus()).toMatchObject({ enabled: false, decidedBy: 'default' });
+      expect(release.hasStoredChoice()).toBe(false);
+    });
+
+    it('does not send a claimed batch under a new identity if consent changes before the first send', async () => {
+      const rotateIdentity = vi.fn(() => {
+        const release = make();
+        release.setEnabled(false, 'cli');
+        release.setEnabled(true, 'cli');
+      });
+      const t = make({
+        env: { CODEGRAPH_TELEMETRY: '1' },
+        stderr: rotateIdentity,
+      });
+      t.recordLifecycle('index', {});
+      const originalIdentity = t.getStatus().machineId;
+      await t.flushNow();
+      expect(rotateIdentity).toHaveBeenCalledOnce();
+      expect(t.getStatus().machineId).not.toBe(originalIdentity);
+      expect(calls).toEqual([]);
+      expect(fs.existsSync(t.queuePath)).toBe(false);
     });
 
     it('keeps the machine id stable across instances and explicit toggles', async () => {
@@ -512,10 +547,10 @@ describe('Telemetry', () => {
     });
 
     it('sends both with every batch, as true or false and nothing more', async () => {
+      make().setEnabled(true, 'cli');
       const send = async (overrides: Parameters<typeof make>[0]): Promise<Record<string, unknown>> => {
         calls.length = 0;
         const t = make(overrides);
-        t.setEnabled(true, 'cli');
         t.recordLifecycle('index', { languages: ['typescript'] });
         await t.flushNow();
         return calls[0]!.body;
@@ -536,12 +571,12 @@ describe('Telemetry', () => {
 
     it('still reads a queue the release before it wrote', async () => {
       // 1.6.5 queued this line; the envelope's version moved on, the queue's did not.
-      fs.mkdirSync(dir, { recursive: true });
       const t = make();
       t.setEnabled(true, 'cli');
       fs.writeFileSync(t.queuePath, JSON.stringify({ v: 2, d: '2026-06-11', k: 'cli_command', n: 'serve', c: 3, e: 0 }) + '\n');
       await t.flushNow();
       expect(calls).toHaveLength(1);
+      expect(calls[0]!.body.schema_version).toBe(3);
       expect(calls[0]!.body.events).toMatchObject([{ event: 'usage_rollup', props: { name: 'serve', count: 3 } }]);
     });
   });

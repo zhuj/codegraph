@@ -66,6 +66,11 @@ fi
 [ -n "$version" ] || { echo "codegraph: could not resolve latest version; set CODEGRAPH_VERSION (e.g. CODEGRAPH_VERSION=v0.9.4)." >&2; exit 1; }
 # Release tags are vX.Y.Z; accept a bare X.Y.Z in CODEGRAPH_VERSION too.
 case "$version" in v*) ;; *) version="v$version" ;; esac
+invalid_version() { echo 'codegraph: invalid release version; expected X.Y.Z or vX.Y.Z.' >&2; exit 1; }
+# The tag becomes one directory name below versions/. Reject whitespace and
+# path separators before grep so a multi-line value cannot match in part.
+case "$version" in *[!A-Za-z0-9.+-]*) invalid_version ;; esac
+printf '%s\n' "$version" | LC_ALL=C grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$' || invalid_version
 
 # 3. Download + extract the bundle.
 url="https://github.com/$REPO/releases/download/$version/codegraph-${target}.tar.gz"

@@ -49,7 +49,7 @@ import {
   tryAcquireDaemonLock,
 } from './daemon';
 import { clearStaleDaemonArtifacts, stopOlderDaemon } from './daemon-registry';
-import { connectWithHello, DAEMON_HELLO_TIMEOUT_MS, runLocalHandshakeProxy } from './proxy';
+import { connectWithHello, DAEMON_HELLO_TIMEOUT_MS, runLocalHandshakeProxy, type DaemonConnectFailure } from './proxy';
 import { CodeGraphPackageJsonPath, CodeGraphPackageVersion } from './version';
 import {
   readWriterLock,
@@ -67,7 +67,7 @@ import {
   probeDaemonIdentity,
 } from './daemon-paths';
 import { getTelemetry } from '../telemetry';
-import { checkForUpdateInBackground } from '../upgrade/update-check';
+import { checkForUpdateInBackground, updateCheckDisabled } from '../upgrade/update-check';
 import { EARLY_PPID } from './early-ppid';
 import { supervisionLostReason, parsePpidPollMs, parseHostPpid } from './ppid-watchdog';
 import { installMainThreadWatchdog, WatchdogHandle } from './liveness-watchdog';
@@ -77,6 +77,15 @@ import { HOST_PPID_ENV } from '../extraction/wasm-runtime-flags';
 
 /** Default worker cap for a direct (single-client) session; see MCPEngineOptions.queryPoolDefaultMax (#1465). */
 const DIRECT_QUERY_POOL_MAX = 2;
+
+type SessionTelemetry = 'launcher' | 'env-off' | 'flag-off';
+
+function sessionTelemetry(flagOff: boolean): SessionTelemetry {
+  if (flagOff) return 'flag-off';
+  const { enabled, decidedBy } = getTelemetry().getStatus();
+  if (decidedBy === 'DO_NOT_TRACK' || (decidedBy === 'CODEGRAPH_TELEMETRY' && !enabled)) return 'env-off';
+  return 'launcher';
+}
 
 /**
  * Env var that marks a process as the *detached daemon* itself (set by
@@ -217,7 +226,7 @@ export async function connectAnyDaemonCandidate(
  * is injectable for tests.
  */
 export async function pollForDaemon<S>(
-  probe: (deadline: number) => Promise<S | 'older-version' | 'version-mismatch' | 'unproven' | null>,
+  probe: (deadline: number) => Promise<S | DaemonConnectFailure | null>,
   budgetMs: number = DAEMON_CONNECT_BUDGET_MS,
   retryDelayMs: number = DAEMON_CONNECT_RETRY_DELAY_MS,
   clock: { now(): number; sleep(ms: number): Promise<void> } = { now: Date.now, sleep },
@@ -230,7 +239,8 @@ export async function pollForDaemon<S>(
     // Another version answering, older or not, waits for the next retry: one
     // replacement per attempt, so this can never loop. One that can't prove it
     // runs as this user gets no session; it serves in-process.
-    if (answer === 'older-version' || answer === 'version-mismatch' || answer === 'unproven') return null;
+    if (answer === 'older-version' || answer === 'version-mismatch' || answer === 'unproven' ||
+        answer === 'telemetry-opt-out-unsupported') return null;
     if (answer) return answer;
   }
 }
@@ -342,6 +352,12 @@ function spawnDetachedDaemon(root: string, handover = false): void {
     // where a long-dead session's host pid would trigger spurious shutdowns.
     const env: NodeJS.ProcessEnv = { ...process.env, [DAEMON_INTERNAL_ENV]: '1' };
     delete env[HOST_PPID_ENV];
+    // Shared consent comes from the user's saved choice, never the first shell.
+    delete env.CODEGRAPH_TELEMETRY;
+    delete env.DO_NOT_TRACK;
+    // Removing DO_NOT_TRACK for session-level telemetry must not switch on a
+    // background release check this shell prohibited.
+    if (updateCheckDisabled() && !updateCheckDisabled(env)) env.CODEGRAPH_NO_UPDATE_CHECK = '1';
     if (handover) env[DAEMON_HANDOVER_ENV] = String(process.pid);
     else delete env[DAEMON_HANDOVER_ENV];
     const child = spawn(
@@ -490,12 +506,17 @@ export class MCPServer {
    *
    * On any unexpected failure in step 4 we transparently fall back to direct
    * mode — a misbehaving daemon must never block a session from starting.
+   * A telemetry veto can reuse only a daemon that proves it applied the veto.
+   * Otherwise it serves locally, read-only if another process owns the writer.
    */
-  async start(): Promise<void> {
-    // Long-lived process (direct / proxy / daemon alike): flush buffered
+  async start({ noTelemetry = false }: { noTelemetry?: boolean } = {}): Promise<void> {
+    const policy = !noTelemetry && daemonInternalSet() ? null : sessionTelemetry(noTelemetry);
+    const veto = policy === 'flag-off' || policy === 'env-off';
+    // Long-lived launcher (direct or proxy): flush buffered
     // telemetry opportunistically. Fire-and-forget + unref'd — adds nothing
-    // to the handshake path and never keeps the process alive.
-    getTelemetry().startInterval();
+    // to the handshake path and never keeps the process alive. A shared daemon
+    // handles telemetry from older clients that did not veto daemon recording.
+    if (policy === 'launcher') getTelemetry().startInterval();
 
     // #1243: the MCP config launches the local binary, so a server left
     // running drifts behind releases with no signal. Refresh the shared
@@ -507,21 +528,21 @@ export class MCPServer {
 
     // The detached daemon process itself. Checked before the opt-out so the
     // daemon honors the same env it was spawned with (it never sets NO_DAEMON).
-    if (daemonInternalSet()) {
+    if (policy === null) {
       return this.startDaemonProcess();
     }
 
     // Direct mode if the user opted out. Setting the env var is sufficient to
     // get the pre-#411 single-process behavior.
     if (daemonOptOutSet()) {
-      return this.startDirect('CODEGRAPH_NO_DAEMON set');
+      return this.startDirect('CODEGRAPH_NO_DAEMON set', veto);
     }
 
     const root = resolveDaemonRoot(this.projectPath);
     if (!root) {
       // No initialized project found — daemon mode has nowhere to put its
       // socket. The fresh-checkout / outside-project case; behave as before.
-      return this.startDirect('no .codegraph/ root found');
+      return this.startDirect('no .codegraph/ root found', veto);
     }
 
     try {
@@ -531,14 +552,14 @@ export class MCPServer {
       // Runs until the host disconnects; the proxy installs its own watchdog and
       // falls back to an in-process engine if the daemon never comes up.
       this.mode = 'proxy';
-      await this.runProxyWithLocalHandshake(root);
+      await this.runProxyWithLocalHandshake(root, policy);
       return;
     } catch (err) {
       // Belt-and-braces: a throw during proxy SETUP (before the client was served)
       // is still safe to recover from with a direct-mode session.
       const msg = err instanceof Error ? err.message : String(err);
       process.stderr.write(`[CodeGraph MCP] Proxy path failed (${msg}); falling back to direct mode.\n`);
-      return this.startDirect('proxy path threw');
+      return this.startDirect('proxy path threw', veto);
     }
   }
 
@@ -579,7 +600,7 @@ export class MCPServer {
   }
 
   /** Single-process stdio MCP session — the pre-issue-#411 code path. */
-  private async startDirect(reason: string): Promise<void> {
+  private async startDirect(reason: string, noTelemetry: boolean): Promise<void> {
     if (reason && process.env.CODEGRAPH_MCP_DEBUG) {
       process.stderr.write(`[CodeGraph MCP] Direct mode: ${reason}.\n`);
     }
@@ -610,6 +631,7 @@ export class MCPServer {
     const transport = new StdioTransport({ exitOnClose: false, onClose: () => { void this.stop(); } });
     this.session = new MCPSession(transport, this.engine, {
       explicitProjectPath: this.projectPath,
+      noTelemetry,
     });
 
     if (this.projectPath) {
@@ -756,7 +778,7 @@ export class MCPServer {
    * proxy falls back to an in-process engine if the daemon never binds, so this
    * never wedges a session.
    */
-  private async runProxyWithLocalHandshake(root: string): Promise<void> {
+  private async runProxyWithLocalHandshake(root: string, policy: SessionTelemetry): Promise<void> {
     // The daemon may relocate its socket past an in-project filesystem that can't
     // host one (ExFAT/FAT volumes, WSL2 DrvFs; #997) to the deterministic tmpdir
     // fallback. We don't read the bound path from the lockfile — both sides walk
@@ -764,16 +786,30 @@ export class MCPServer {
     // bound with zero coordination. The in-project candidate is tried first, so a
     // normal repo pays nothing extra (it connects on the very first probe).
     const candidates = getDaemonSocketCandidates(root);
-    const connectAnyCandidate = (deadline?: number) => connectAnyDaemonCandidate(candidates, deadline);
+    // A daemon can prove the session veto, not that it rechecks the same consent
+    // as this launcher. A same-version daemon may have started with env-on;
+    // even a saved opt-in must be rechecked in the launcher on each reply.
+    const connectAnyCandidate = (deadline?: number) => connectAnyDaemonCandidate(candidates, deadline,
+      (socket, version, timeout) => connectWithHello(socket, version, timeout, true));
+    let warnedAboutUnsupportedVeto = false;
     const getDaemonSocket = async () => {
       // Fast path: a daemon may already be listening (on either candidate).
       const probe = await connectAnyCandidate();
+      if (probe && typeof probe !== 'string') return probe;
+      if (policy === 'flag-off' || probe === 'telemetry-opt-out-unsupported') {
+        // Keep the flag's local fallback; for other launchers a new daemon is
+        // safe because it starts without the shell's telemetry override.
+        if (probe === 'telemetry-opt-out-unsupported' && !warnedAboutUnsupportedVeto) {
+          warnedAboutUnsupportedVeto = true;
+          process.stderr.write('[CodeGraph MCP] The shared daemon cannot honor this session\'s telemetry policy; serving locally. Restart the daemon to restore sharing.\n');
+        }
+        return null;
+      }
       if (probe === 'version-mismatch') return null; // definitive — serve in-process, don't poll for 6s
       // Something of this version answers where the daemon listens but can't
       // prove it runs as this user: no session goes through it, and none is
       // spawned to fight it for the socket. Serve in-process.
       if (probe === 'unproven') return null;
-      if (probe && probe !== 'older-version') return probe;
       // A daemon of an older release answered — or none did, while the project
       // lock may still name one on a socket we don't probe (on Windows, daemons
       // before #2278 named their pipe after the root as typed). Either way it
@@ -798,6 +834,8 @@ export class MCPServer {
       makeEngine: () => makeFallbackEngine(root),
       root,
       startPath: this.projectPath ?? process.cwd(),
+      noTelemetry: policy === 'flag-off' || policy === 'env-off',
+      recordDaemonUsage: policy === 'launcher',
     });
   }
 

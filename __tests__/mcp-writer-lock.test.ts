@@ -120,6 +120,7 @@ describe('issue #1740 — direct-mode writer lock', () => {
   it('second CODEGRAPH_NO_DAEMON serve --mcp exits with writer-lock error', async () => {
     const env = {
       CODEGRAPH_NO_DAEMON: '1',
+      CODEGRAPH_TELEMETRY: '0',
       CODEGRAPH_MCP_DEBUG: '1',
       CODEGRAPH_NO_WATCHDOG: '1',
       CODEGRAPH_STARTUP_HANDSHAKE_TIMEOUT_MS: '0',

@@ -103,12 +103,13 @@ function launcherIn(dir) {
 }
 
 // Modern Node refuses to spawn the bundle's .cmd directly; invoke the runtime
-// against the entry point instead. Only legacy Node bundles need V8 flags.
+// against the entry point instead, with the same dotenv guard as the launcher.
+// Only legacy Node bundles need V8 flags.
 function windowsLauncher(resolveFile) {
   var entry = resolveFile('lib/dist/bin/codegraph.js');
   if (!entry) return null;
   var bunExe = resolveFile('bun.exe');
-  if (bunExe) return { command: bunExe, args: [entry].concat(process.argv.slice(2)) };
+  if (bunExe) return { command: bunExe, args: ['--no-env-file', entry].concat(process.argv.slice(2)) };
   var nodeExe = resolveFile('node.exe');
   return nodeExe ? { command: nodeExe, args: liftoff(entry) } : null;
 }

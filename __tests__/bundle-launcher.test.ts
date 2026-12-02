@@ -15,6 +15,7 @@ const launcherRecipe = recipe.slice(recipe.indexOf('# 4. Vendored'), recipe.inde
 const archiveRecipe = recipe.slice(recipe.indexOf('# 5. Archive'));
 const roots: string[] = [];
 const env = { ...process.env, CODEGRAPH_TELEMETRY: '0', DO_NOT_TRACK: '1', CODEGRAPH_NO_PROMPT_HOOK: '1' };
+const quote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
 
 function shell(script: string, args: string[] = [], extraEnv: NodeJS.ProcessEnv = {}, input?: string) {
   // A file avoids Windows command-line quoting altering the recipe's printf
@@ -22,24 +23,24 @@ function shell(script: string, args: string[] = [], extraEnv: NodeJS.ProcessEnv 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codegraph-shell-'));
   roots.push(root);
   const file = path.join(root, 'test.sh');
-  const quote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
   fs.writeFileSync(file, `set -- ${args.map(quote).join(' ')}\n${script}`);
   return spawnSync(bash, ['--noprofile', '--norc', file], {
     encoding: 'utf8', timeout: 30_000, env: { ...env, ...extraEnv }, input,
   });
 }
 
-function windowsBun(): string {
+function findBun(): string | undefined {
   if (process.versions.bun) return process.execPath;
-  const result = spawnSync(process.env.CODEGRAPH_TEST_BUN || 'bun.exe', [
-    '-e', 'console.log(process.versions.bun ? process.execPath : "")',
+  const result = spawnSync(process.env.CODEGRAPH_TEST_BUN || (windows ? 'bun.exe' : 'bun'), [
+    '--no-env-file', '-e', 'console.log(process.versions.bun ? process.execPath : "")',
   ], { encoding: 'utf8', timeout: 30_000, env });
   const runtime = result.stdout?.trim();
-  if (result.status !== 0 || !runtime) {
-    throw new Error(`Windows launcher tests need Bun on PATH or CODEGRAPH_TEST_BUN: ${result.error?.message || result.stderr}`);
-  }
-  return runtime;
+  if (result.status === 0 && runtime) return runtime;
+  if (!windows && !process.env.CODEGRAPH_TEST_BUN && result.error && 'code' in result.error && result.error.code === 'ENOENT') return;
+  throw new Error(`Launcher tests need a supported Bun on PATH or CODEGRAPH_TEST_BUN: ${result.error?.message || result.stderr}`);
 }
+
+const bun = findBun();
 
 function stage(osfam = windows ? 'win32' : process.platform) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codegraph bundle space '));
@@ -49,9 +50,18 @@ function stage(osfam = windows ? 'win32' : process.platform) {
   fs.mkdirSync(path.join(bundle, 'lib/dist/bin'), { recursive: true });
   const convert = windows ? '$(cygpath -u "$1")' : '$1';
   const runtime = windows ? '$(cygpath -u "$2")' : '$2';
-  // The Windows launchers must exercise Bun's native path and argv handling.
-  // The POSIX wiring and archive fixtures only need a stand-in executable.
-  const result = shell(`set -eu\nSTAGE="${convert}"\nBUN_BIN="${runtime}"\nOSFAM="$3"\n${launcherRecipe}`, [bundle, windows ? windowsBun() : process.execPath, osfam]);
+  // Cross-built archives only need a placeholder. On Node-only hosts the
+  // stand-in also records the Bun switch and runs the forwarding probe on Node.
+  let runtimePath = osfam === 'win32' && !windows ? undefined : bun;
+  if (!runtimePath) {
+    runtimePath = path.join(root, 'bun-stand-in');
+    fs.writeFileSync(runtimePath, `#!/bin/sh
+export CG_BUNDLE_PROBE_EXE="$0"
+if [ "$1" = '--no-env-file' ]; then export CG_BUNDLE_PROBE_FLAG="$1"; shift; fi
+exec ${quote(process.execPath)} "$@"
+`, { mode: 0o755 });
+  }
+  const result = shell(`set -eu\nSTAGE="${convert}"\nBUN_BIN="${runtime}"\nOSFAM="$3"\n${launcherRecipe}`, [bundle, runtimePath, osfam]);
   expect(result.status, result.stderr || String(result.error)).toBe(0);
   return { root, bundle };
 }
@@ -65,8 +75,17 @@ function invoke(bundle: string, command: string, args: string[] = [], extraEnv: 
 
 function probe(bundle: string) {
   fs.writeFileSync(path.join(bundle, 'lib/dist/bin/codegraph.js'), `
-console.log(JSON.stringify({args: process.argv.slice(2), flags: process.execArgv,
-  host: process.env.CODEGRAPH_HOST_PPID, exe: process.execPath}));
+const flags = process.env.CG_BUNDLE_PROBE_FLAG ? [process.env.CG_BUNDLE_PROBE_FLAG, ...process.execArgv] : process.execArgv;
+const settings = { dotenv: process.env.CG_BUNDLE_DOTENV ?? null, explicit: process.env.CG_BUNDLE_EXPLICIT ?? null };
+if (process.argv[2] === 'probe-reexec') {
+  const child = require('node:child_process').spawnSync(process.execPath,
+    [...process.execArgv, process.argv[1]], { encoding: 'utf8', timeout: 5000 });
+  if (child.status !== 23) throw new Error(child.error?.message || child.stderr);
+  console.log(JSON.stringify({ settings, child: JSON.parse(child.stdout).settings }));
+} else {
+  console.log(JSON.stringify({ args: process.argv.slice(2), flags, settings,
+    host: process.env.CODEGRAPH_HOST_PPID, exe: process.env.CG_BUNDLE_PROBE_EXE || process.execPath }));
+}
 process.exit(23);
 `);
 }
@@ -78,7 +97,7 @@ function checkForwarding(bundle: string) {
   expect(result.status, result.stderr).toBe(23);
   const output = JSON.parse(result.stdout);
   expect(output.args).toEqual(args);
-  expect(output.flags).toEqual([]);
+  expect(output.flags).toEqual(['--no-env-file']);
   expect(output.host).toBe('12345');
   // Bun expands Windows 8.3 paths; native realpath compares the same on-disk
   // executable even when os.tmpdir() uses a short alias such as RUNNER~1.
@@ -98,6 +117,18 @@ describe('bundled launchers (#1278)', () => {
 
   it.runIf(windows)('forwards Git Bash arguments, exit status and host PID from a spaced path without V8 flags', () => {
     checkForwarding(stage().bundle);
+  });
+
+  it.runIf(bun !== undefined)('ignores working-directory dotenv but preserves explicit environment on Bun and re-exec', () => {
+    const { root, bundle } = stage();
+    probe(bundle);
+    fs.writeFileSync(path.join(root, '.env'), 'CG_BUNDLE_DOTENV=from-file\nCG_BUNDLE_EXPLICIT=from-file\n');
+    const result = invoke(bundle, 'cd "$STAGE/.." && codegraph "$@"', ['probe-reexec'], {
+      CG_BUNDLE_DOTENV: undefined, CG_BUNDLE_EXPLICIT: 'from-process',
+    });
+    expect(result.status, result.stderr).toBe(23);
+    const expected = { dotenv: null, explicit: 'from-process' };
+    expect(JSON.parse(result.stdout)).toEqual({ settings: expected, child: expected });
   });
 
   // Some agent harnesses turn Git Bash's path conversion off for the terminal
@@ -173,7 +204,9 @@ exit "$?"`, [path.join(root, 'relative-link')]);
       expect(entries).toContain(`codegraph-${target}/${file}`);
     }
     const cmd = fs.readFileSync(path.join(root, `codegraph-${target}`, 'bin/codegraph.cmd'), 'utf8');
-    expect(cmd).toBe('@"%~dp0..\\bun.exe" "%~dp0..\\lib\\dist\\bin\\codegraph.js" %*\r\n');
+    expect(cmd).toBe('@"%~dp0..\\bun.exe" --no-env-file "%~dp0..\\lib\\dist\\bin\\codegraph.js" %*\r\n');
+    const sh = fs.readFileSync(path.join(root, `codegraph-${target}`, 'bin/codegraph'), 'utf8');
+    expect(sh).toContain('exec "$DIR/bun.exe" --no-env-file "$JS" "$@"');
   });
 });
 
