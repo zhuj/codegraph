@@ -1,10 +1,13 @@
 /** Bounded, per-context line offsets; avoid splitting a whole file per method. */
 export class SourceSlices {
-  private readonly entries = new Map<string, { source: string; starts: number[]; bytes: number }>();
+  private readonly entries = new Map<string, { source: string; starts: Uint32Array; bytes: number }>();
   private bytes = 0;
-  constructor(private readonly maxBytes = 8 * 1024 * 1024, private readonly maxEntries = 128) {}
+  // A supported 4 MiB file made entirely of newlines retains at most 8 MiB
+  // of UTF-16 source and 16 MiB of offsets, plus its path and entry overhead.
+  // Keeping it within the cap avoids rebuilding its offsets for every slice.
+  constructor(private readonly maxBytes = 32 * 1024 * 1024, private readonly maxEntries = 128) {}
 
-  private lines(file: string, source: string): number[] {
+  private lines(file: string, source: string): Uint32Array {
     const cached = this.entries.get(file);
     if (cached?.source === source) {
       this.entries.delete(file);
@@ -12,10 +15,14 @@ export class SourceSlices {
       return cached.starts;
     }
     if (cached) { this.bytes -= cached.bytes; this.entries.delete(file); }
-    const starts = [0];
-    for (let offset = source.indexOf('\n'); offset !== -1; offset = source.indexOf('\n', offset + 1)) starts.push(offset + 1);
-    // Budget source retention and JS-number offsets conservatively.
-    const bytes = source.length * 2 + starts.length * 16 + file.length * 2 + 128;
+    // Count once, then fill an exact-sized packed buffer. A temporary JS array
+    // would retain several times as much memory at high newline densities.
+    let count = 1;
+    for (let offset = source.indexOf('\n'); offset !== -1; offset = source.indexOf('\n', offset + 1)) count++;
+    const starts = new Uint32Array(count);
+    let line = 1;
+    for (let offset = source.indexOf('\n'); offset !== -1; offset = source.indexOf('\n', offset + 1)) starts[line++] = offset + 1;
+    const bytes = source.length * 2 + starts.byteLength + file.length * 2 + 128;
     if (bytes <= this.maxBytes && this.maxEntries > 0) {
       while (this.entries.size && (this.bytes + bytes > this.maxBytes || this.entries.size >= this.maxEntries)) {
         const key = this.entries.keys().next().value!;

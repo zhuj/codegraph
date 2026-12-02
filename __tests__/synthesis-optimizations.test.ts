@@ -7,6 +7,7 @@ import { SYNTH_PASSES } from '../src/resolution/callback-synthesizer';
 import { DatabaseConnection } from '../src/db';
 import { QueryBuilder } from '../src/db/queries';
 import { SynthesisStage, SYNTHESIZED_EDGE } from '../src/db/synthesis-stage';
+import { MAX_SOURCE_FILE_SIZE_BYTES } from '../src/file-limits';
 
 describe('bounded source slices', () => {
   it.each(['', 'one', 'one\n', 'a\nb\nc', 'a\r\nb\r\n', '漢😀\r\nsecond\nlast'])
@@ -30,6 +31,45 @@ describe('bounded source slices', () => {
     const huge = 'huge\n'.repeat(2000);
     expect(cache.slice('huge.ts', huge, 1, 2)).toBe('huge\nhuge');
     expect(cache.retainedBytes).toBeLessThanOrEqual(2048);
+  });
+
+  it('retains the densest supported file instead of rescanning it for every slice', () => {
+    const source = '\n'.repeat(MAX_SOURCE_FILE_SIZE_BYTES);
+    const cache = new SourceSlices();
+    expect(cache.slice('dense.ts', source, 1, 2)).toBe('\n');
+    const retained = cache.retainedBytes;
+    expect(cache.retainedFiles).toBe(1);
+    expect(retained).toBe(source.length * 2 + (source.length + 1) * 4 + 'dense.ts'.length * 2 + 128);
+    expect(retained).toBeLessThanOrEqual(32 * 1024 * 1024);
+    for (let i = 0; i < 200; i++) {
+      const start = 1 + i * 1000;
+      expect(cache.slice('dense.ts', source, start, start + 1)).toBe('\n');
+    }
+    expect(cache.slice('dense.ts', source, source.length + 1, source.length + 1)).toBe('');
+    expect(cache.slice('dense.ts', source, source.length + 2, source.length + 3)).toBe('');
+    expect(cache.retainedFiles).toBe(1);
+    expect(cache.retainedBytes).toBe(retained);
+  });
+
+  it('evicts the least recently used packed offsets and replaces edited sources', () => {
+    const cache = new SourceSlices(600, 128);
+    const source = 'one\r\ntwo\nthree\n';
+    expect(cache.slice('a.ts', source, 2, 3)).toBe('two\nthree');
+    const oneFile = cache.retainedBytes;
+    expect(cache.slice('b.ts', source, 1, 1)).toBe('one\r');
+    expect(cache.slice('a.ts', source, 1, 1)).toBe('one\r');
+    expect(cache.slice('c.ts', source, 4, 4)).toBe('');
+    expect(cache.retainedFiles).toBe(3);
+    expect(cache.slice('d.ts', source, 2, 2)).toBe('two');
+    expect(cache.retainedFiles).toBe(3);
+    expect(cache.retainedBytes).toBe(oneFile * 3);
+    expect(cache.retainedBytes).toBeLessThanOrEqual(600);
+    // The edit has the same length but a different line boundary.
+    const edited = source.replace('two\n', 't\nwo');
+    expect(cache.slice('a.ts', edited, 2, 3)).toBe('t\nwothree');
+    expect(cache.retainedBytes).toBe(oneFile * 3);
+    expect(cache.slice('b.ts', source, 2, 3)).toBe('two\nthree');
+    expect(cache.retainedFiles).toBe(3);
   });
 
   it('skips closure-language scans when their own predicate cannot match', () => {
