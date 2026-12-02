@@ -72,7 +72,7 @@ function errno(code: string): NodeJS.ErrnoException {
 
 describe('getDaemonSocketCandidates (#997)', () => {
   it.runIf(POSIX)('returns [in-project, tmpdir] for a normal short path', () => {
-    const root = path.join(os.tmpdir(), 'cg-cand-short');
+    const root = path.join(os.tmpdir(), 'cg');
     const candidates = getDaemonSocketCandidates(root);
     expect(candidates).toHaveLength(2);
     expect(candidates[0]).toBe(path.join(root, '.codegraph', 'daemon.sock'));

@@ -28,7 +28,8 @@ import * as path from 'path';
 
 // Resolved, so a comparison against a realpath'd cwd (macOS `/var` →
 // `/private/var`) sees the same home everything else does.
-const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codegraph-test-home-')));
+// Daemon tests also use this location for Unix-domain sockets: keep it short.
+const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-')));
 
 // Recorded for the end of the run, which removes the home if the afterAll
 // below never runs (a file whose every test is skipped runs no hooks) or
@@ -39,7 +40,14 @@ if (registryEntry) fs.writeFileSync(registryEntry, home);
 
 process.env.HOME = home;
 process.env.USERPROFILE = home;
+// Some runners put TMPDIR under a checkout (or an indexed home). The CLI's
+// upward workspace search must not treat that ancestor as part of a fixture.
+// Keep test scratch in the throwaway HOME that bounds the search. An extra
+// directory level can put in-project Unix sockets beyond their path limit.
+process.env.TMPDIR = home;
 if (process.platform === 'win32') {
+  process.env.TEMP = home;
+  process.env.TMP = home;
   const drive = /^([A-Za-z]:)(\\.*)$/.exec(home);
   if (drive) {
     process.env.HOMEDRIVE = drive[1];
@@ -54,6 +62,8 @@ if (process.platform === 'win32') {
   delete process.env.LOCALAPPDATA;
 }
 process.env.XDG_CONFIG_HOME = path.join(home, '.config');
+// Test capabilities are selected by each fixture, not by the invoking agent.
+delete process.env.CODEGRAPH_MCP_TOOLS;
 for (const override of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'COPILOT_HOME', 'HERMES_HOME', 'QWEN_HOME', 'DSH_HOME', 'GROK_HOME', 'KIMI_CODE_HOME', 'QODER_CONFIG_DIR', 'PI_CODING_AGENT_DIR']) {
   delete process.env[override];
 }

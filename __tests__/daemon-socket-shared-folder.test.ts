@@ -48,7 +48,7 @@ afterEach(async () => {
 
 /** A project folder, with a `.codegraph/` of `mode` when one is given. */
 function project(mode?: number): string {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-shared-')));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-')));
   cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
   if (mode !== undefined) {
     fs.mkdirSync(path.join(root, '.codegraph'));

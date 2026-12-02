@@ -126,3 +126,18 @@ jobs:
           __tests__/explore-one-symbol.test.ts
           __tests__/graph.test.ts
           __tests__/mcp-staleness-banner.test.ts
+          __tests__/explore-output-budget.test.ts
+          __tests__/index-command.test.ts
+          __tests__/install-sh-prune.test.ts
+          __tests__/liveness-watchdog.test.ts
+          __tests__/test-home-sandbox.test.ts
+          __tests__/parameter-flow.test.ts
+      - name: Shared daemon consent and writer ownership
+        shell: bash
+        run: >-
+          env -u CODEGRAPH_NO_DAEMON npx --no-install vitest run
+          --project engine --maxWorkers=2
+          __tests__/serve-no-telemetry.test.ts
+          __tests__/mcp-projectpath-lifecycle.test.ts
+          __tests__/mcp-writer-lock.test.ts
+          __tests__/daemon-proof.test.ts
