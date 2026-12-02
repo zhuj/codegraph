@@ -133,6 +133,21 @@ Resolution order (first match wins):
 A legacy `consent_source: "default-notice"` record is not consent. An environment-only
 opt-in does not enable future processes after the variable is removed. A new explicit
 opt-in discards historical unconsented queues and crash claims before collecting new events.
+If that cleanup fails, no new collection identity is created. A queue claimed
+under an earlier consent identity cannot be relabelled after consent rotates.
+
+For shared MCP connections, the launcher requests an authenticated per-session
+telemetry veto before forwarding MCP messages. The daemon does not count those
+calls; the launcher counts matched replies once, using its current consent.
+`--no-telemetry`, `CODEGRAPH_TELEMETRY=0` and `DO_NOT_TRACK=1` therefore apply to
+the caller even when another caller already started the daemon. A daemon that
+cannot confirm the veto is not trusted with that session; local fallback is
+read-only when another modern writer holds the lock. A legacy PID-only writer
+lock still prevents fallback.
+`--no-telemetry` reuses a capable existing daemon when available, but does not
+start or replace one. Environment vetoes may start a daemon with shell-only
+telemetry overrides removed and any update-check veto preserved. Legacy clients
+that do not negotiate a session veto remain subject to the daemon's own policy.
 
 Surfaces:
 
@@ -185,20 +200,22 @@ New module `src/telemetry/` (single small module, no deps):
 - **Counters in memory** — recording a tool call/CLI command is an in-memory increment.
   The small consent file is refreshed before recording so another process's opt-out is
   observed. An environment opt-in prepares its identity once before collection. No queue
-  writes or network requests run on this path. MCP tool handlers call
-  `telemetry.count('mcp_tool', name, ok)` and move on.
-- **Buffer** — counters persist (debounced, async) to `~/.codegraph/telemetry-queue.jsonl`.
-  Hard cap ~256 KB; on overflow drop oldest lines. Corrupt buffer → truncate, never throw.
+  writes or network requests run on this path. Direct MCP handlers count locally;
+  shared sessions count matched tool replies in their launcher under the same policy.
+- **Buffer** — counters persist to `~/.codegraph/telemetry-queue.jsonl`. The queue
+  format remains version 2 independently of payload schema 3. Hard cap ~256 KB;
+  on overflow drop oldest lines. Corrupt lines are skipped.
 - **Flush** — many CLI actions end via `process.exit()`, where `beforeExit` never fires
-  and async sends die, so the design is: a tiny **synchronous append** on `process.on('exit')`
-  persists in-memory deltas (survives `process.exit`), and actual network sends happen
+  and async sends die, so the design is: a **synchronous bounded queue merge** on
+  `process.on('exit')` persists in-memory deltas (survives `process.exit`), and actual network sends happen
   opportunistically — at the start of long-running commands (`init`/`index`/`sync`/
   `uninit`/`upgrade`), on an unref'd interval in the long-lived MCP server/daemon, and
   awaited-with-cap at the end of `install`/`init`/`index`/`uninit` where a second is
   invisible. Sends POST completed-day rollups + lifecycle events to
   `https://telemetry.getcodegraph.com/v1/events` with `AbortSignal.timeout(1500)`,
-  fire-and-forget: any response (or none) is final — no retry, no error surfaced. The
-  queue is claimed by atomic rename so concurrent processes can't double-send (a crashed
+  without an immediate retry loop or surfaced network error. Any HTTP response
+  is final; a network exception requeues the unsent remainder for a later
+  opportunistic flush. The queue is claimed by atomic rename so concurrent processes can't double-send (a crashed
   sender's claim merges back after an hour). `CODEGRAPH_TELEMETRY_DEBUG=1` echoes
   payloads to stderr for development.
 - **Offline / air-gapped:** flush fails silently, buffer stays within cap, steady state is

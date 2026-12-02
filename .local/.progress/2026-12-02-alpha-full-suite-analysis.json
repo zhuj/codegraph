@@ -1,0 +1,227 @@
+{
+  "command": "CODEGRAPH_TEST_BUN=/workspace/scratch/8d23e7719d29/tooling/node_modules/@oven/bun-linux-x64/bin/bun npm test -- --maxWorkers=4 --reporter=default --reporter=json --outputFile.json=/workspace/scratch/8d23e7719d29/alpha-full-suite-results.json",
+  "exit_code": 1,
+  "duration_seconds": 1013.18,
+  "test_files": {
+    "total": 1046,
+    "passed": 1025,
+    "failed": 19,
+    "skipped": 2
+  },
+  "tests": {
+    "total": 13663,
+    "passed": 13490,
+    "failed": 101,
+    "expected_failures": 2,
+    "skipped": 70
+  },
+  "unhandled_errors": {
+    "total": 13,
+    "all_explicit_listen_eperm": true
+  },
+  "reporter_qualification": "Console file counts exclude the two wholly skipped files from passes. Vitest JSON numTotalTestSuites counts nested suites, not files, and numPassedTests includes the two expected failures.",
+  "prior_comparison": {
+    "report": "rebuild-full-suite-results.json",
+    "previous_failed_cases": 95,
+    "previous_failed_files": 18,
+    "identical_failed_case_names": 95,
+    "matching_normalized_first_failure_messages": 95,
+    "previous_failed_cases_no_longer_failing": 0,
+    "new_failed_cases": 6,
+    "new_total_cases": 63,
+    "new_non_daemon_failures": 0
+  },
+  "failed_files": [
+    {
+      "file": "cli-unlock.test.ts",
+      "failed": 1,
+      "previous_failed": 1,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "daemon-older-version.test.ts",
+      "failed": 22,
+      "previous_failed": 22,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "daemon-pid-reuse.test.ts",
+      "failed": 1,
+      "previous_failed": 1,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "daemon-project-gone.test.ts",
+      "failed": 1,
+      "previous_failed": 1,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "daemon-proof.test.ts",
+      "failed": 6,
+      "previous_failed": 6,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "daemon-registry.test.ts",
+      "failed": 8,
+      "previous_failed": 8,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "daemon-silent-holder.test.ts",
+      "failed": 3,
+      "previous_failed": 3,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "daemon-socket-shared-folder.test.ts",
+      "failed": 2,
+      "previous_failed": 2,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "index-daemon-rebuild.test.ts",
+      "failed": 1,
+      "previous_failed": 1,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "mcp-daemon.test.ts",
+      "failed": 20,
+      "previous_failed": 20,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "mcp-projectpath-lifecycle.test.ts",
+      "failed": 4,
+      "previous_failed": 2,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "mcp-stdout-failure.test.ts",
+      "failed": 1,
+      "previous_failed": 1,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "mcp-workspace-registration.test.ts",
+      "failed": 1,
+      "previous_failed": 1,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "mcp-writer-lock.test.ts",
+      "failed": 1,
+      "previous_failed": 1,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "prompt-hook-daemon-busy.test.ts",
+      "failed": 2,
+      "previous_failed": 2,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "prompt-hook-daemon.test.ts",
+      "failed": 16,
+      "previous_failed": 16,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "proxy-connect.test.ts",
+      "failed": 6,
+      "previous_failed": 6,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "proxy-shutdown.test.ts",
+      "failed": 1,
+      "previous_failed": 1,
+      "classification": "Unix socket/daemon environment failures"
+    },
+    {
+      "file": "serve-no-telemetry.test.ts",
+      "failed": 4,
+      "previous_failed": 0,
+      "classification": "Unix socket/daemon environment failures"
+    }
+  ],
+  "new_failed_cases": [
+    {
+      "file": "mcp-projectpath-lifecycle.test.ts",
+      "test": "MCP explicit projectPath lifecycle (#1835) waits for a capable daemon without recording the internal catch-up probe",
+      "duration_ms": 347.2257549999995,
+      "direct_listen_eperm_in_failure": true,
+      "failure": "Error: Owner exited: [CodeGraph daemon] Socket /tmp/cg-xLQVud/codegraph-1835-MPYLOC/service-a/.codegraph/daemon.sock unusable (EPERM); relocating to codegraph-8463d82d5d15adc8.sock.\nnode:net:2368\n      const error = new UVExceptionWithHostPort(rval, 'listen', address, port);\n                    ^\n\nError: listen EPERM: operation not permitted codegraph-8463d82d5d15adc8.sock\n    at Server.setupListenHandle [as _listen2] (node:net:2368:21)\n    at listenInCluster (node:net:2499:12)\n    at Server.listen (node:net:2641:5)\n    at /workspace/scratch/8d23e7719d29/codegraph/dist/mcp/daemon.js:207:20\n    at new Promise (<anonymous>)\n    at listen (/workspace/scratch/8d23e7719d29/codegraph/dist/mcp/daemon.js:198:40)\n    at bindFirstUsableSocket (/workspace/scratch/8d23e7719d29/codegraph/dist/mcp/daemon.js:625:34)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async Daemon.start (/workspace/scratch/8d23e7719d29/codegraph/dist/mcp/daemon.js:219:21) {\n  code: 'EPERM',\n  errno: -1,\n  syscall: 'listen',\n  address: 'codegraph-8463d82d5d15adc8.sock',\n  port: -1\n}\n\nNode.js v24.22.3\n\n    at ChildProcess.<anonymous> (/workspace/scratch/8d23e7719d29/codegraph/__tests__/mcp-projectpath-lifecycle.test.ts:201:62)\n    at ChildProcess.wrapper (node:events:639:12)\n    at ChildProcess.emit (node:events:514:28)\n    at Process.ChildProcess._handle.onexit (node:internal/child_process:324:12)",
+      "classification": "environment: explicit Unix socket listen EPERM",
+      "qualification": null
+    },
+    {
+      "file": "mcp-projectpath-lifecycle.test.ts",
+      "test": "MCP explicit projectPath lifecycle (#1835) waits for a legacy daemon without recording the internal catch-up probe",
+      "duration_ms": 514.0402300000023,
+      "direct_listen_eperm_in_failure": true,
+      "failure": "Error: Owner exited: [CodeGraph daemon] Socket /tmp/cg-xLQVud/codegraph-1835-4C78Vo/service-a/.codegraph/daemon.sock unusable (EPERM); relocating to codegraph-19bd7b32c9ccaf5b.sock.\nnode:net:2368\n      const error = new UVExceptionWithHostPort(rval, 'listen', address, port);\n                    ^\n\nError: listen EPERM: operation not permitted codegraph-19bd7b32c9ccaf5b.sock\n    at Server.setupListenHandle [as _listen2] (node:net:2368:21)\n    at listenInCluster (node:net:2499:12)\n    at Server.listen (node:net:2641:5)\n    at /workspace/scratch/8d23e7719d29/codegraph/dist/mcp/daemon.js:207:20\n    at new Promise (<anonymous>)\n    at listen (/workspace/scratch/8d23e7719d29/codegraph/dist/mcp/daemon.js:198:40)\n    at bindFirstUsableSocket (/workspace/scratch/8d23e7719d29/codegraph/dist/mcp/daemon.js:625:34)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async Daemon.start (/workspace/scratch/8d23e7719d29/codegraph/dist/mcp/daemon.js:219:21) {\n  code: 'EPERM',\n  errno: -1,\n  syscall: 'listen',\n  address: 'codegraph-19bd7b32c9ccaf5b.sock',\n  port: -1\n}\n\nNode.js v24.22.3\n\n    at ChildProcess.<anonymous> (/workspace/scratch/8d23e7719d29/codegraph/__tests__/mcp-projectpath-lifecycle.test.ts:201:62)\n    at ChildProcess.wrapper (node:events:639:12)\n    at ChildProcess.emit (node:events:514:28)\n    at Process.ChildProcess._handle.onexit (node:internal/child_process:324:12)",
+      "classification": "environment: explicit Unix socket listen EPERM",
+      "qualification": null
+    },
+    {
+      "file": "serve-no-telemetry.test.ts",
+      "test": "serve --no-telemetry (#1908) honors launcher consent with a prewarmed opted-in current daemon",
+      "duration_ms": 10016.391285000002,
+      "direct_listen_eperm_in_failure": false,
+      "failure": "AssertionError: expected [ 1, null ] to deeply equal [ +0, null ]\n    at /workspace/scratch/8d23e7719d29/codegraph/__tests__/serve-no-telemetry.test.ts:325:30\n    at file:///workspace/scratch/8d23e7719d29/codegraph/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20",
+      "classification": "environment: shared-daemon startup/attachment failure; exact test passes real Linux CI",
+      "qualification": "The local assertion is an absent daemon attachment (shell-only case), or a nonzero daemon exit asserted by teardown after the startup wait. These four failure messages do not directly expose EPERM; inference is supported by this host rejecting all Unix socket listeners and by all four passing the dedicated Linux CI step."
+    },
+    {
+      "file": "serve-no-telemetry.test.ts",
+      "test": "serve --no-telemetry (#1908) honors launcher consent with a prewarmed opted-in inherited-env daemon",
+      "duration_ms": 10004.001916000001,
+      "direct_listen_eperm_in_failure": false,
+      "failure": "AssertionError: expected [ 1, null ] to deeply equal [ +0, null ]\n    at /workspace/scratch/8d23e7719d29/codegraph/__tests__/serve-no-telemetry.test.ts:325:30\n    at file:///workspace/scratch/8d23e7719d29/codegraph/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20",
+      "classification": "environment: shared-daemon startup/attachment failure; exact test passes real Linux CI",
+      "qualification": "The local assertion is an absent daemon attachment (shell-only case), or a nonzero daemon exit asserted by teardown after the startup wait. These four failure messages do not directly expose EPERM; inference is supported by this host rejecting all Unix socket listeners and by all four passing the dedicated Linux CI step."
+    },
+    {
+      "file": "serve-no-telemetry.test.ts",
+      "test": "serve --no-telemetry (#1908) honors launcher consent with a prewarmed opted-in legacy daemon",
+      "duration_ms": 10003.728452,
+      "direct_listen_eperm_in_failure": false,
+      "failure": "AssertionError: expected [ 1, null ] to deeply equal [ +0, null ]\n    at /workspace/scratch/8d23e7719d29/codegraph/__tests__/serve-no-telemetry.test.ts:325:30\n    at file:///workspace/scratch/8d23e7719d29/codegraph/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20",
+      "classification": "environment: shared-daemon startup/attachment failure; exact test passes real Linux CI",
+      "qualification": "The local assertion is an absent daemon attachment (shell-only case), or a nonzero daemon exit asserted by teardown after the startup wait. These four failure messages do not directly expose EPERM; inference is supported by this host rejecting all Unix socket listeners and by all four passing the dedicated Linux CI step."
+    },
+    {
+      "file": "serve-no-telemetry.test.ts",
+      "test": "serve --no-telemetry (#1908) keeps shell-only consent local when a later default-off launcher reuses its daemon",
+      "duration_ms": 13474.751896999998,
+      "direct_listen_eperm_in_failure": false,
+      "failure": "AssertionError: expected undefined to be defined\n    at /workspace/scratch/8d23e7719d29/codegraph/__tests__/serve-no-telemetry.test.ts:199:20\n    at processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at file:///workspace/scratch/8d23e7719d29/codegraph/node_modules/@vitest/runner/dist/chunk-artifact.js:1903:20",
+      "classification": "environment: shared-daemon startup/attachment failure; exact test passes real Linux CI",
+      "qualification": "The local assertion is an absent daemon attachment (shell-only case), or a nonzero daemon exit asserted by teardown after the startup wait. These four failure messages do not directly expose EPERM; inference is supported by this host rejecting all Unix socket listeners and by all four passing the dedicated Linux CI step."
+    }
+  ],
+  "linux_ci_corroboration": {
+    "reported_by": "runtime_port agent, independently monitoring the real GitHub Actions run",
+    "run_number": 21,
+    "code_head": "b22749ef",
+    "compatibility": {
+      "files": 90,
+      "passed": 2665,
+      "skipped": 46
+    },
+    "dedicated_daemon_contracts": {
+      "files": 4,
+      "passed": 55,
+      "skipped": 0
+    },
+    "coverage": "All six additional local failing cases passed in this dedicated step. This is a targeted Linux CI result, not a full-suite result."
+  },
+  "conclusion": "No non-socket regression was observed. The local full suite remains a failed run because Unix socket listeners are denied; 95 cases retain their prior case names and normalized initial errors, two new cases explicitly fail listen EPERM, and four new daemon startup/attachment cases pass targeted real Linux CI.",
+  "logs": {
+    "console": "alpha-full-suite.log",
+    "json": "alpha-full-suite-results.json"
+  }
+}

@@ -28,6 +28,10 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
+- Workspace indexing validates its scan scope and physical storage before writing, and interrupted builds resume only with matching extraction proof.
+- In-place indexing refuses uncertain discovery, retains stored results for unreadable sources, and retries stored extraction errors.
+- Explore reuses one inventory snapshot across its fallback rendering and retries advisory inventory once after a failed read without loading full graph statistics.
+- Read-only graph opens leave workspace YAML and ignore files untouched.
 - Upgrading from either the custom 1.6.5 branch or upstream 1.6.7 preserves existing indexes and enables searchable object members alongside reusable extraction results.
 - Rebuilding through the library keeps other writers out until indexing finishes, and `codegraph index --quiet` still explains a failure to acquire the writer lock.
 - Linking methods in a large source file reuses its line offsets throughout the pass instead of repeatedly scanning the file when it outgrows the cache.
@@ -44,6 +48,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- Workspace YAML diagnostics omit source excerpts, including parser warnings, while retaining bounded regular-file reads and safe atomic edits.
+- MCP telemetry opt-out applies to each authenticated shared-daemon session, with consent checked by the caller when a tool completes.
+- Bundled Bun launchers ignore project dotenv files, and installers reject malformed release versions before invoking an installer or downloading an update.
 - Anonymous telemetry and automatic update checks now require explicit opt-in, and the installer defaults to declining optional external interactions.
 - The stdio MCP server keeps its local IPC transport without exposing auxiliary TCP or HTTP ports.
 

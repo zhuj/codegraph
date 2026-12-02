@@ -26,9 +26,7 @@ An old `consent_source: default-notice` record from an earlier default-on instal
 does not count as consent. A new explicit opt-in discards any old
 unconsented queue before collecting new events.
 
-To disable it:
-
-The CLI stores the choice; environment overrides apply while they are set:
+To disable it, save the choice with the CLI or set an environment override:
 
 ```bash
 codegraph telemetry off        # stores your choice (and deletes any unsent data)
@@ -40,17 +38,26 @@ export DO_NOT_TRACK=1          # the cross-tool standard — always honored
 ```
 
 For one MCP server entry, add `--no-telemetry` to its arguments
-(`"args": ["serve", "--mcp", "--no-telemetry"]`). It works like
-`CODEGRAPH_TELEMETRY=0` for that server and for the background daemon it starts.
-A daemon that is already running for the project, started by a server without
-the flag, keeps its own setting until it exits; `codegraph telemetry off` covers
-every process.
+(`"args": ["serve", "--mcp", "--no-telemetry"]`). That session opts out even
+when it attaches to a shared daemon that is already running with telemetry enabled.
+`CODEGRAPH_TELEMETRY=0` and `DO_NOT_TRACK=1` also apply to that shell's MCP sessions.
+The current launcher checks consent locally when a tool call completes; the
+daemon does not record calls from sessions that negotiate its telemetry veto.
+Legacy clients without that veto continue under the daemon's own policy.
+A shell-only opt-in stays with that launcher. If the daemon cannot confirm that it will not record the session, the
+launcher serves it locally when safe. A modern writer lock permits read-only
+fallback; a live legacy PID-only lock still prevents fallback.
+Restart an older daemon after upgrading to restore sharing.
+
+`--no-telemetry` may reuse a capable existing daemon, but does not start or
+replace one. Environment vetoes may start a daemon after removing shell-only
+telemetry overrides from its environment; an update-check veto is preserved.
 
 `codegraph telemetry status` shows the current state, what decided it, and your machine ID.
-The interactive installer (`codegraph install`) offers a default-off toggle. Skipping
-the prompt, cancelling it, or using `--yes` leaves telemetry off unless you previously
-opted in. An explicit environment opt-in prints a one-line notice to stderr before
-the first send; a normal default invocation remains silent.
+The interactive installer (`codegraph install`) offers a default-off toggle when no choice
+or override applies. Skipping the prompt, cancelling it, or using `--yes` does not opt you
+in. With no stored choice, an explicit environment opt-in prints a one-line notice to
+stderr before the first send; a normal default invocation remains silent.
 
 Off means off: when disabled, CodeGraph records nothing, opens no connection to the
 telemetry endpoint, and sends no "opted out" ping. Running processes recheck the stored
@@ -62,11 +69,11 @@ request chunks and prevents its unsent data from being requeued.
 Environment overrides still apply: `CODEGRAPH_TELEMETRY=1` explicitly forces telemetry
 on for that process even when the stored choice is off; `DO_NOT_TRACK=1` takes precedence.
 
-A development build sends nothing. CodeGraph run from a source checkout (a clone of this
-repository, or a copy of its sources) is not a release: it records and sends nothing, so
-that work on CodeGraph itself is not counted as use, and `codegraph telemetry status` says
-"development build". `CODEGRAPH_TELEMETRY=1` switches such a build on, to test telemetry
-itself. The npm package and the release bundles are not checkouts, and are unaffected.
+A saved opt-in applies to releases, not development builds. CodeGraph run from a source
+checkout (a clone of this repository, or a copy of its sources) records and sends nothing
+unless explicitly enabled through `CODEGRAPH_TELEMETRY=1` (or `true`). Without an environment
+override, `codegraph telemetry status` reports "development build". The npm package and
+the release bundles are not development builds.
 
 Separately from telemetry, background GitHub release checks are also **off by default**.
 Set `CODEGRAPH_UPDATE_CHECK=1` (or `true`) to enable background checks. Successful

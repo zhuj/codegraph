@@ -581,6 +581,13 @@ Use `codegraph index --resume` for a compatible interrupted build or plain
 `codegraph index` at the workspace root to rebuild from scratch. SDK callers
 with an open graph can use `cg.indexAll()` for the in-place behavior.
 
+Resume requires recorded proof of the interrupted run's extraction settings and
+workspace scope. Older or mismatched interrupted runs are refused rather than
+mixed with the current configuration. In-place indexing aborts graph-row cleanup
+when discovery is uncertain. If a source cannot be read, it retains that file's
+stored results and reports an incomplete run; other verified files may have
+already been updated.
+
 ### Run the compiled CLI with Bun
 
 From a built checkout, you can opt in to Bun 1.4.4 or later:
@@ -988,7 +995,16 @@ export CODEGRAPH_NO_UPDATE_CHECK=1
 To turn it off for one MCP server entry only, such as one in a config you
 share, add `--no-telemetry` to its arguments:
 `codegraph serve --mcp --no-telemetry`. That covers the background server it
-starts too.
+attaches to as well: the launcher verifies a per-session telemetry veto before
+sending MCP traffic and checks its own current consent when a tool completes.
+An older daemon without that capability is not used for this session; read-only
+local fallback remains available when the existing writer lock allows it.
+The flag may reuse a capable existing daemon but does not start or replace one.
+Environment telemetry vetoes may start a daemon with shell-only telemetry
+overrides removed from its environment.
+
+Bundled Bun launchers ignore the current project's `.env` files. Set options in
+the invoking process's environment when you want to enable them explicitly.
 
 The MCP server uses **stdio and local IPC only** (Unix-domain sockets or Windows
 named pipes). It opens no auxiliary TCP/HTTP port. The optional browser viewer is

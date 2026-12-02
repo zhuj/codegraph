@@ -1,0 +1,668 @@
+{
+  "port_commit": "9c782b4df4f4ba1ecb7fe45059c7d74119cf0d83",
+  "alpha_commit": "075e1eedeb08830568b1fa552d9212294202df77",
+  "implementation_commit": "b22749efbc892215201a30643c2f58297811f08d",
+  "comparison_date": "2026-12-02",
+  "counts": {
+    "adapted_combination": 22,
+    "retained_port": 28,
+    "adopted_alpha": 43
+  },
+  "files": [
+    {
+      "path": ".github/workflows/fixes-validation.yml",
+      "disposition": "adapted_combination",
+      "port_blob": "ddcf8566c990c135fd6bd8422a2cc8db766d946a",
+      "alpha_blob": "a16d7d3017eff2dccfb0cc732fdbf60adeea842d",
+      "combined_blob": "0706d94f984daacf3db4ee71bc4a27cd7e4fc7b7"
+    },
+    {
+      "path": ".local/.progress/2026-12-02-full-suite-analysis.json",
+      "disposition": "retained_port",
+      "port_blob": "9aef343a1b185478da2c669e5ac53a70bc43e04c",
+      "alpha_blob": null,
+      "combined_blob": "9aef343a1b185478da2c669e5ac53a70bc43e04c"
+    },
+    {
+      "path": ".local/.progress/2026-12-02-port-v1.6.7.md",
+      "disposition": "retained_port",
+      "port_blob": "da6cdae5ec32679bd49a039ef23ee3fc38a2b7fe",
+      "alpha_blob": null,
+      "combined_blob": "da6cdae5ec32679bd49a039ef23ee3fc38a2b7fe"
+    },
+    {
+      "path": ".local/.progress/2026-12-02-source-slices-benchmark.json",
+      "disposition": "retained_port",
+      "port_blob": "38fdfe4fbfcae6523dfd4c30d90fece19281b97f",
+      "alpha_blob": null,
+      "combined_blob": "38fdfe4fbfcae6523dfd4c30d90fece19281b97f"
+    },
+    {
+      "path": ".local/.progress/index.md",
+      "disposition": "adapted_combination",
+      "port_blob": "67f2a918ddded6add00c1c9ad1af1d3e5fd5fe75",
+      "alpha_blob": "b0c55d95cc85954f4827a7a2bc7151bd03dca62e",
+      "combined_blob": "25807bd7e096ca673ffc2bb9c60c469e9189d3ef"
+    },
+    {
+      "path": "AGENTS.md",
+      "disposition": "adopted_alpha",
+      "port_blob": "eb102b1e62411b8d4d22453bf75a42a47b0c44bf",
+      "alpha_blob": "5e7fc36284aff25acb76a5870ecfe74c4cc1c60b",
+      "combined_blob": "5e7fc36284aff25acb76a5870ecfe74c4cc1c60b"
+    },
+    {
+      "path": "BUNDLING.md",
+      "disposition": "adopted_alpha",
+      "port_blob": "17e11196bd71c0bbaad185b73394c9fbb979208a",
+      "alpha_blob": "048e14556136f985157204b99473735bf7cac6c3",
+      "combined_blob": "048e14556136f985157204b99473735bf7cac6c3"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "disposition": "adapted_combination",
+      "port_blob": "d57e274f576d9eb70fdbb3cbb5e3fc9878282763",
+      "alpha_blob": "39e94fb50382d26a620ab5dac1f2f854f91b207c",
+      "combined_blob": "9ea6d594f57552c1e2b7b164a074178fe0859514"
+    },
+    {
+      "path": "README.md",
+      "disposition": "adapted_combination",
+      "port_blob": "fac61b487c867754aadb0f1ffaad5fc39a715929",
+      "alpha_blob": "67a7e63e0c458bc2016b3079985c7aa8ad252505",
+      "combined_blob": "c8df9223e55498c25522fb9bbf33f9ec1531de5a"
+    },
+    {
+      "path": "TELEMETRY.md",
+      "disposition": "adapted_combination",
+      "port_blob": "6f378c59d556ad45b00b58713449ddba88c5ae7c",
+      "alpha_blob": "0b12c00d5b7372434cb6abe08f0084b166c8124c",
+      "combined_blob": "37910274880116c3b957371cb1c41ff1b52eaf67"
+    },
+    {
+      "path": "__tests__/background-sync.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "28da7d6cd5a517342cbc69ac23f49b451c565d18",
+      "alpha_blob": "f12a6d8a52458b76dce8385e8dec1e208feb2e07",
+      "combined_blob": "28da7d6cd5a517342cbc69ac23f49b451c565d18"
+    },
+    {
+      "path": "__tests__/bundle-launcher.test.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "54482ab7223ec0aac9118f08b04c6bd47df77eed",
+      "alpha_blob": "8c02092ced3b575057d425925f9276c348029865",
+      "combined_blob": "3bef43ddf8f74335f8ace7bbc4f7a6b318dcb92e"
+    },
+    {
+      "path": "__tests__/cli-index-resume.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "15ee17d622e9a55570b104dd7716ed417a4411c9",
+      "alpha_blob": "292714b135fbfe0293e89647ead42cfcdedd1fab",
+      "combined_blob": "292714b135fbfe0293e89647ead42cfcdedd1fab"
+    },
+    {
+      "path": "__tests__/cli-index-reuse.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "45b148562667e17e82afb400f433488a0d448b41",
+      "alpha_blob": "531b47cf7a8bcdfe0717384741c3fc599fa1225f",
+      "combined_blob": "531b47cf7a8bcdfe0717384741c3fc599fa1225f"
+    },
+    {
+      "path": "__tests__/daemon-socket-fallback.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "02af370c5e05d4c891d19437debefd733fea3a56",
+      "alpha_blob": "beeddc33300b40c7e50575304a2404bfb59d39f8",
+      "combined_blob": "beeddc33300b40c7e50575304a2404bfb59d39f8"
+    },
+    {
+      "path": "__tests__/daemon-socket-shared-folder.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "b051b2bed2f822980ed7d837f6e861cbf447eff9",
+      "alpha_blob": "cb001f9afe6aa5609454d2fe36f33f6557a3ade7",
+      "combined_blob": "cb001f9afe6aa5609454d2fe36f33f6557a3ade7"
+    },
+    {
+      "path": "__tests__/explore-listed-members.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "82b65f99cf216603e6d4e7824f759522fcec51d1",
+      "alpha_blob": "621fe7b19eea05624abf50e4c31f35a55669d41c",
+      "combined_blob": "82b65f99cf216603e6d4e7824f759522fcec51d1"
+    },
+    {
+      "path": "__tests__/explore-named-sizing.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "bb3b7e65daa8d7b035064a07cb6b5b1dc4e5715c",
+      "alpha_blob": "b579438bb9d41164693f46a1102174311eb2ed94",
+      "combined_blob": "b579438bb9d41164693f46a1102174311eb2ed94"
+    },
+    {
+      "path": "__tests__/explore-output-budget.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "848c3acf809a1b5d415293ddca22e67aec8ef1f1",
+      "alpha_blob": "ae9511a473a250ee98dd3f143233ef2de8fd6b76",
+      "combined_blob": "ae9511a473a250ee98dd3f143233ef2de8fd6b76"
+    },
+    {
+      "path": "__tests__/generated-flag-index.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "e1e46d81a9e9bb108c12e8adb223b37816e0090e",
+      "alpha_blob": "50f3e788d6eb597c0e4c007b4c1ba1e60ac1fa56",
+      "combined_blob": "e1e46d81a9e9bb108c12e8adb223b37816e0090e"
+    },
+    {
+      "path": "__tests__/index-all-reindex.test.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "0f706433b9cea2d79fcce57540727b5d5ea8506c",
+      "alpha_blob": "2859780b3ab3503df75ae8273acca1c3fccc85db",
+      "combined_blob": "f340099e9fda67241d507c51cc446bc3b322b271"
+    },
+    {
+      "path": "__tests__/index-command.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "bb6127c4d2083423237bfdd12990569a4e70a864",
+      "alpha_blob": "40f7e8160e712f0f44d75082f0d19f3b10879ab8",
+      "combined_blob": "bb6127c4d2083423237bfdd12990569a4e70a864"
+    },
+    {
+      "path": "__tests__/install-ps1-version.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "f4c6d6b4867e3d859033c78d22e50b527453666d",
+      "alpha_blob": "e3ab3d81195f9b88e19393908bdea60e4630b067",
+      "combined_blob": "f4c6d6b4867e3d859033c78d22e50b527453666d"
+    },
+    {
+      "path": "__tests__/install-sh-prune.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "73183cb9e89582fd705a197cee809bf39df04e93",
+      "alpha_blob": "935a6f006b1261d52db9391812197d3ceb9f69f2",
+      "combined_blob": "935a6f006b1261d52db9391812197d3ceb9f69f2"
+    },
+    {
+      "path": "__tests__/liveness-watchdog.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "026d8781ced2c25886dc1ce867c5c6bf35be00bd",
+      "alpha_blob": "ffe2b572eb29e01438d8995d68a1903c72e2f5d2",
+      "combined_blob": "ffe2b572eb29e01438d8995d68a1903c72e2f5d2"
+    },
+    {
+      "path": "__tests__/mcp-daemon.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "aaf39b07d22cb7d4cb4edbeddcd89c432fdd9a15",
+      "alpha_blob": "f64c1017eace8c4e6fade504f550f80bda6f280d",
+      "combined_blob": "f64c1017eace8c4e6fade504f550f80bda6f280d"
+    },
+    {
+      "path": "__tests__/mcp-projectpath-lifecycle.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "ae9a8b84c197bb1279abf3dd08e358fac53e090a",
+      "alpha_blob": "c37b613dc49b59f4e7cb1e24b563300c1dd5d5b9",
+      "combined_blob": "c37b613dc49b59f4e7cb1e24b563300c1dd5d5b9"
+    },
+    {
+      "path": "__tests__/mcp-staleness-banner.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "d5102659f7f4513e62ce35b2544b5c73a9f7fcfc",
+      "alpha_blob": "b140fb92dd0cbec241e992af61f32ec712208af8",
+      "combined_blob": "b140fb92dd0cbec241e992af61f32ec712208af8"
+    },
+    {
+      "path": "__tests__/mcp-workspace-registration.test.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "860d3e8a824c3d302c38e92f59ad7d1e2e0f307b",
+      "alpha_blob": "695f5c6ddc4849af310f1f9ada698fbaf2534597",
+      "combined_blob": "f700b8a63758fdfc3dbf81a1244a7c3aa8317a8c"
+    },
+    {
+      "path": "__tests__/mcp-writer-lock.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "353268b7a3d0edc2cd4c4b88a22a4bc4ef660947",
+      "alpha_blob": "0bdb89fe502fe6663406b32031ef7b9062a53098",
+      "combined_blob": "0bdb89fe502fe6663406b32031ef7b9062a53098"
+    },
+    {
+      "path": "__tests__/migration-custom-v17.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "bcb759460d7448e51718abb99ad72016852ffa58",
+      "alpha_blob": null,
+      "combined_blob": "bcb759460d7448e51718abb99ad72016852ffa58"
+    },
+    {
+      "path": "__tests__/npm-shim.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "b86771c2e395e6c7155858cf5760f539a7b19202",
+      "alpha_blob": "0c8d097555f5f54044638283766d5f4a69ad0bc1",
+      "combined_blob": "0c8d097555f5f54044638283766d5f4a69ad0bc1"
+    },
+    {
+      "path": "__tests__/parameter-flow.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "6f1cc05d2daf31f7b5912f69b86fe7870345172e",
+      "alpha_blob": "1e89119c002e098aa00ebe00aeaf26d9e0e2efa1",
+      "combined_blob": "1e89119c002e098aa00ebe00aeaf26d9e0e2efa1"
+    },
+    {
+      "path": "__tests__/prompt-hook-daemon.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "1cec0586abdd13918ffa35d1588526e54c3d86a1",
+      "alpha_blob": "7dcaf241a94517ee53e4234d22c41ecc1cfc7ab7",
+      "combined_blob": "7dcaf241a94517ee53e4234d22c41ecc1cfc7ab7"
+    },
+    {
+      "path": "__tests__/recreate-lock-lifetime.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "0215148d98a61a314fcbf27156c6828f5c8c3857",
+      "alpha_blob": null,
+      "combined_blob": "0215148d98a61a314fcbf27156c6828f5c8c3857"
+    },
+    {
+      "path": "__tests__/registry-synthesis-reuse.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "1914ddf5b0b517f6b51436a55d9393570bb0f321",
+      "alpha_blob": "c923aec2d6ae178d5ebe0f1d80cf881ce4dde108",
+      "combined_blob": "1914ddf5b0b517f6b51436a55d9393570bb0f321"
+    },
+    {
+      "path": "__tests__/resolver-pool-pipeline.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "816201dcd8591363ca91ead9bbbe803400939f8d",
+      "alpha_blob": "6cad9664ba59a6924ea3b77320f8fdcc7fe5fb1f",
+      "combined_blob": "6cad9664ba59a6924ea3b77320f8fdcc7fe5fb1f"
+    },
+    {
+      "path": "__tests__/security.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "794ac6f79bc15f713f4175c7e7d210b0a2bb6dd2",
+      "alpha_blob": "dcdf7f1a0a76f6b4a9fe295fd385a8d3c34981dc",
+      "combined_blob": "dcdf7f1a0a76f6b4a9fe295fd385a8d3c34981dc"
+    },
+    {
+      "path": "__tests__/serve-no-telemetry.test.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "c90de7d4a7a19159d29f8ee5533177dd46557c42",
+      "alpha_blob": "7e3ae94a5299e0eda60d18e4c1ebb777460a4178",
+      "combined_blob": "d05c4e3bc4dafe82213f0f3cfff1084372dbc483"
+    },
+    {
+      "path": "__tests__/setup-home-sandbox.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "c40a59a92278c8c70563169f57eba0be898c8f8f",
+      "alpha_blob": "f7e8c473ea048d4713e9495feb19effa7de4005d",
+      "combined_blob": "f7e8c473ea048d4713e9495feb19effa7de4005d"
+    },
+    {
+      "path": "__tests__/sync-object-members.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "5f12bdadbb0c96efa444b5aec526aa00fe1cae9c",
+      "alpha_blob": "2b77fac81c904e72bd092d03d640593f9f7310d3",
+      "combined_blob": "5f12bdadbb0c96efa444b5aec526aa00fe1cae9c"
+    },
+    {
+      "path": "__tests__/sync.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "0ad51d21a215bbca2b4e293ef82ccdbb50364d22",
+      "alpha_blob": "db1300d4091834482a9843c506285711a96eea69",
+      "combined_blob": "db1300d4091834482a9843c506285711a96eea69"
+    },
+    {
+      "path": "__tests__/synthesis-optimizations.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "bb870a935a1437a6b2971d7a6a792f826ac66e7b",
+      "alpha_blob": "821753b4a9b43279a16b59ab6206a4900e8b66a9",
+      "combined_blob": "bb870a935a1437a6b2971d7a6a792f826ac66e7b"
+    },
+    {
+      "path": "__tests__/telemetry.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "39ca0a0ef3549ca54c31ca19c0b6aaf5680f3bfd",
+      "alpha_blob": "77c358fc5329f5480503e35d758895dc16d85981",
+      "combined_blob": "77c358fc5329f5480503e35d758895dc16d85981"
+    },
+    {
+      "path": "__tests__/test-home-sandbox.test.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "7c7e2e4e4920896e265f159460cc580402aef783",
+      "alpha_blob": "347e12cdce41fb485ab97e43bcce954d16fb0a00",
+      "combined_blob": "347e12cdce41fb485ab97e43bcce954d16fb0a00"
+    },
+    {
+      "path": "__tests__/typescript-type-star-exports.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "fc2e3c17e6210c9b7c643db040fd9ba376e066e5",
+      "alpha_blob": "6dc55ed34746bb7dc4b5d28e7e85475efa16e55d",
+      "combined_blob": "fc2e3c17e6210c9b7c643db040fd9ba376e066e5"
+    },
+    {
+      "path": "__tests__/unsafe-index-root.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "f7f9e228bed2726257419ee59526104ed55495d6",
+      "alpha_blob": "908d8108e2648656a0b1fc495f3745dda41f3351",
+      "combined_blob": "f7f9e228bed2726257419ee59526104ed55495d6"
+    },
+    {
+      "path": "__tests__/upgrade.test.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "e6e296fbc61e1260af3702cdb46d2153a70a2706",
+      "alpha_blob": "7940d8d2d5d9d728f7949042712a620f1468f6d3",
+      "combined_blob": "cd018f9e73c85247bf7629ca7b2b67b89f609d16"
+    },
+    {
+      "path": "__tests__/windows-powershell-module-path.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "20334809ebd436a2cef47350d3b105b0e44e840c",
+      "alpha_blob": "dacdcd5c743cd035f8417af25cb4078d4e19ffd8",
+      "combined_blob": "20334809ebd436a2cef47350d3b105b0e44e840c"
+    },
+    {
+      "path": "__tests__/workspace-config-io.test.ts",
+      "disposition": "retained_port",
+      "port_blob": "38c2e5f67c613c5849e68021f723aad3ad6c70ef",
+      "alpha_blob": null,
+      "combined_blob": "38c2e5f67c613c5849e68021f723aad3ad6c70ef"
+    },
+    {
+      "path": "__tests__/workspace-config.test.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "24111262b46081dc75379888a284a86f5be5fafb",
+      "alpha_blob": "3861a7e1d17733bf95d70debfcbd171572fb9487",
+      "combined_blob": "df6ab12d211fc2da9cf030a8c0148ac76c29ee40"
+    },
+    {
+      "path": "__tests__/workspace-registration.test.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "0ba5197160c9b4926e27f15c4222cbbc4a74ab49",
+      "alpha_blob": "01fdf53796d1af660e3f35b4a39ec2396833fc9b",
+      "combined_blob": "01a3f038a562bdf476e55d793c9dc1c841ef921b"
+    },
+    {
+      "path": "docs/design/telemetry.md",
+      "disposition": "adapted_combination",
+      "port_blob": "b0b47ba4701c44fe0b79ee43a092cb9ca010c4d4",
+      "alpha_blob": "fe77bf374302e3948e1aa4fe1cef61b72b9edb19",
+      "combined_blob": "27bf22a8d6b618ee76b6ebaac0979ee3af29f7bb"
+    },
+    {
+      "path": "install.ps1",
+      "disposition": "retained_port",
+      "port_blob": "47a4a797d20ed96e5bd1ad571f86dcd3239254f2",
+      "alpha_blob": "e3a76e1c0d9b1a6005e0f54e86b6dfdd22858c55",
+      "combined_blob": "47a4a797d20ed96e5bd1ad571f86dcd3239254f2"
+    },
+    {
+      "path": "install.sh",
+      "disposition": "adopted_alpha",
+      "port_blob": "f7c1ca3729776237628d02fd3db6ea6c4a37310e",
+      "alpha_blob": "5ed3e99f77efe645f85b973d698ec31dbb192bde",
+      "combined_blob": "5ed3e99f77efe645f85b973d698ec31dbb192bde"
+    },
+    {
+      "path": "package-lock.json",
+      "disposition": "adopted_alpha",
+      "port_blob": "e20f579057d497a9147ec20f7ad7f4e7857ff39e",
+      "alpha_blob": "1aaa127fc137cb4dbd10de18fd0f8a6d502f3c8c",
+      "combined_blob": "1aaa127fc137cb4dbd10de18fd0f8a6d502f3c8c"
+    },
+    {
+      "path": "scripts/benchmark-source-slices.cjs",
+      "disposition": "retained_port",
+      "port_blob": "f31bd4a436b56afd3c3fc7813cbc268069faeb1f",
+      "alpha_blob": null,
+      "combined_blob": "f31bd4a436b56afd3c3fc7813cbc268069faeb1f"
+    },
+    {
+      "path": "scripts/build-bundle.sh",
+      "disposition": "adopted_alpha",
+      "port_blob": "d38191cb846e5470440e1014ef403a2e1dfcd9ad",
+      "alpha_blob": "c67035a62fe115051d36903f71e7e0d6ec1553a3",
+      "combined_blob": "c67035a62fe115051d36903f71e7e0d6ec1553a3"
+    },
+    {
+      "path": "scripts/npm-shim.js",
+      "disposition": "adopted_alpha",
+      "port_blob": "0fe3b218e93759345118b7daa982642fad7fcaa5",
+      "alpha_blob": "f272b2f2f0e8204ea130208ce568824d70932467",
+      "combined_blob": "f272b2f2f0e8204ea130208ce568824d70932467"
+    },
+    {
+      "path": "scripts/regression/gate.mjs",
+      "disposition": "retained_port",
+      "port_blob": "1bb7330c0af33d36699ff6237f3ab9d67bbdddf2",
+      "alpha_blob": "d322d292d5e12d8465ef00ef3c7adeb069149bc5",
+      "combined_blob": "1bb7330c0af33d36699ff6237f3ab9d67bbdddf2"
+    },
+    {
+      "path": "site/src/content/docs/getting-started/configuration.md",
+      "disposition": "retained_port",
+      "port_blob": "d4cceae5b23fd358f42323f09dc608bcc56a6c14",
+      "alpha_blob": "5a3c1bee8265ad331d2469f338bdac4a6d866dc4",
+      "combined_blob": "d4cceae5b23fd358f42323f09dc608bcc56a6c14"
+    },
+    {
+      "path": "site/src/content/docs/getting-started/installation.md",
+      "disposition": "retained_port",
+      "port_blob": "573fbba70336094cca057c249242dec5a91650a6",
+      "alpha_blob": "be45a183b1e641a38c83a84e9e88a4ec9a83413d",
+      "combined_blob": "573fbba70336094cca057c249242dec5a91650a6"
+    },
+    {
+      "path": "site/src/content/docs/guides/indexing.md",
+      "disposition": "adapted_combination",
+      "port_blob": "dc7575eb96648c19dbe8c6760a5269661922fa03",
+      "alpha_blob": "a918c6a727ecd31cd938577c4fb7b93027f62b9a",
+      "combined_blob": "c1f0778d824207f62a93710ed31d49be6530e708"
+    },
+    {
+      "path": "site/src/content/docs/reference/mcp-server.md",
+      "disposition": "retained_port",
+      "port_blob": "c85d390aeed3bc67a5162eddd98c043708f06b7a",
+      "alpha_blob": "3d86a8f6093a1c45f0be20efb08f82d84768751a",
+      "combined_blob": "c85d390aeed3bc67a5162eddd98c043708f06b7a"
+    },
+    {
+      "path": "src/bin/codegraph.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "499a0abf0998c50d83788ba42ec7ca90a59b730c",
+      "alpha_blob": "7dff844903da78ed9ba7d300e6a233a2da13b663",
+      "combined_blob": "2a4e81ac9099b0576a6255a8b7773a8c15011ab3"
+    },
+    {
+      "path": "src/db/index.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "3e3b1a68a74d47edf2dc0b3355f2d3a692f6d792",
+      "alpha_blob": "885d9450ee3c9dceda8b98888ba5c4b5d388b5bc",
+      "combined_blob": "885d9450ee3c9dceda8b98888ba5c4b5d388b5bc"
+    },
+    {
+      "path": "src/db/migrations.ts",
+      "disposition": "retained_port",
+      "port_blob": "471c4f066cec5f55d9e0b084c0d00467f23394fd",
+      "alpha_blob": "fbc0ce7fb122d6db6f53fd993a62dabf40798c5b",
+      "combined_blob": "471c4f066cec5f55d9e0b084c0d00467f23394fd"
+    },
+    {
+      "path": "src/db/schema.sql",
+      "disposition": "retained_port",
+      "port_blob": "53da4cd3e223f7a271a631c5bae71a38dacccc04",
+      "alpha_blob": "0d1bd2a88cc97da545d3ec62361f6872167e27bf",
+      "combined_blob": "53da4cd3e223f7a271a631c5bae71a38dacccc04"
+    },
+    {
+      "path": "src/db/sqlite-adapter.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "6295af3293c574a951bcfdbfb34b9f243fa57851",
+      "alpha_blob": "d47b2b68ed07b377b0c947c530fcbffb0ae3fccc",
+      "combined_blob": "d47b2b68ed07b377b0c947c530fcbffb0ae3fccc"
+    },
+    {
+      "path": "src/directory.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "eb5fda38ce7836eba979e9db6d6aa00150f15e8f",
+      "alpha_blob": "c12d1eef1f4c24026adfe7ab705c6356eb9c3b6e",
+      "combined_blob": "77ac0f82ab7ce183d49665d640e279f8586fde4f"
+    },
+    {
+      "path": "src/extraction/extraction-version.ts",
+      "disposition": "retained_port",
+      "port_blob": "d121d3d0b1bfd3fbab80f19395b4f1dd9d7e35c4",
+      "alpha_blob": "c8672a16a1d8623a6c1a4071fee84dac6e9bdf6c",
+      "combined_blob": "d121d3d0b1bfd3fbab80f19395b4f1dd9d7e35c4"
+    },
+    {
+      "path": "src/extraction/index.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "65d703fa26696fe6d0ccd5c039d05c1f69b5a88f",
+      "alpha_blob": "607c1c85b431cc18bd9409fa7bbf2cf90886ae60",
+      "combined_blob": "842b0e6485c6fc1153811ef5de4585ecf276f03a"
+    },
+    {
+      "path": "src/extraction/store-worker.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "fe520359c09ffd2b097b438313a65411f7ddc9b1",
+      "alpha_blob": "42450ba6b072f5784ffbe09a8db17b48dc51bbff",
+      "combined_blob": "42450ba6b072f5784ffbe09a8db17b48dc51bbff"
+    },
+    {
+      "path": "src/extraction/store-writer.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "7dad22d12ee0637072e3212f95e45169095eb137",
+      "alpha_blob": "6f2a84a693009c4a86edfc328ee19840279ad983",
+      "combined_blob": "6f2a84a693009c4a86edfc328ee19840279ad983"
+    },
+    {
+      "path": "src/index.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "c1fe029117151468947b8461489ca79a117df7f4",
+      "alpha_blob": "32f9bbb3ef545e4b04c88da906eda6481a710fc1",
+      "combined_blob": "d6cd89f429194798747e2ac330bfe3f9182d2000"
+    },
+    {
+      "path": "src/mcp/daemon.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "572359778b1bfe4fd01856ef541265eecba76d5d",
+      "alpha_blob": "999aca5bd5ad0fdc6e294e32b95cb4f823fcf03b",
+      "combined_blob": "999aca5bd5ad0fdc6e294e32b95cb4f823fcf03b"
+    },
+    {
+      "path": "src/mcp/engine.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "bd80232465ab63303d5eff78589f6965ab977878",
+      "alpha_blob": "59145abf0c2a1489668f57f8504f1f88cc1f9c04",
+      "combined_blob": "b0ab21231ee13b29df1fdeddf49774d710bea6ff"
+    },
+    {
+      "path": "src/mcp/index.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "266f3abd4c6ad049a2bbaf59ca590fa85f748038",
+      "alpha_blob": "e1a8c4de8cdb0d0492e66db2ac9081f0954a3fb7",
+      "combined_blob": "e1a8c4de8cdb0d0492e66db2ac9081f0954a3fb7"
+    },
+    {
+      "path": "src/mcp/liveness-watchdog.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "4e459de628ef7dcce3dab323f345ab657f44983d",
+      "alpha_blob": "4a35e1f90d2358460fdefe6bcc1cf1d3e888bea9",
+      "combined_blob": "4a35e1f90d2358460fdefe6bcc1cf1d3e888bea9"
+    },
+    {
+      "path": "src/mcp/project-lifecycle.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "cb2387712861ebbd5836222451eb78078c8519ec",
+      "alpha_blob": "68dce216563e7ddfd2f6f655e58fdc4c777cc2be",
+      "combined_blob": "68dce216563e7ddfd2f6f655e58fdc4c777cc2be"
+    },
+    {
+      "path": "src/mcp/proxy.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "9bd70551187b25beab57d4cd539882567bfff1cc",
+      "alpha_blob": "3482c083edb6a272cd40fd514a4082af5b84d6d2",
+      "combined_blob": "3482c083edb6a272cd40fd514a4082af5b84d6d2"
+    },
+    {
+      "path": "src/mcp/session.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "89219e1475b590d8da7d6ddee29ada698e2c9396",
+      "alpha_blob": "e41f5f688596b4b50850f893965ff4f48cbcdda0",
+      "combined_blob": "e41f5f688596b4b50850f893965ff4f48cbcdda0"
+    },
+    {
+      "path": "src/mcp/tools.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "9fb38a204a8dc61d91b23c17afa28653b15a2cfa",
+      "alpha_blob": "5228edf2ca6abea15e9c3b968836b40163b389d4",
+      "combined_blob": "5228edf2ca6abea15e9c3b968836b40163b389d4"
+    },
+    {
+      "path": "src/project-config.ts",
+      "disposition": "retained_port",
+      "port_blob": "50557bf0b0e1c7489a84ceda11a490e932981d79",
+      "alpha_blob": "e73cb8a144d6396688bb37319a45abebc9852643",
+      "combined_blob": "50557bf0b0e1c7489a84ceda11a490e932981d79"
+    },
+    {
+      "path": "src/resolution/index.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "ac21fdeabb3f26912ee7ded0aa96109f59676a75",
+      "alpha_blob": "f3a50c703ea0ed6dddcd99004cb37b8fde386a0b",
+      "combined_blob": "f3a50c703ea0ed6dddcd99004cb37b8fde386a0b"
+    },
+    {
+      "path": "src/resolution/resolver-pool.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "3e9c7254d1714a4bce8420b423a264bfa6b81a65",
+      "alpha_blob": "30915b2ba52bf05d8afb8a109dd8b8224a46c47e",
+      "combined_blob": "30915b2ba52bf05d8afb8a109dd8b8224a46c47e"
+    },
+    {
+      "path": "src/resolution/resolver-worker.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "050e1e20063d16e8461be130c74d493ae7b5840b",
+      "alpha_blob": "c9c2ece4538d64a4584579c15a166e66efe2db6b",
+      "combined_blob": "c9c2ece4538d64a4584579c15a166e66efe2db6b"
+    },
+    {
+      "path": "src/resolution/source-slices.ts",
+      "disposition": "retained_port",
+      "port_blob": "dc60fc3b1ec048aeb74cfa19ed5dbf840dcab636",
+      "alpha_blob": "13c0533c43df7a554318ee07a7b5ce5b7b002562",
+      "combined_blob": "dc60fc3b1ec048aeb74cfa19ed5dbf840dcab636"
+    },
+    {
+      "path": "src/telemetry/index.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "00ee8442598cf49dd8fdb120cf35620a6de07199",
+      "alpha_blob": "352f30d6148c145e91e1deaef64f333a6d234e5b",
+      "combined_blob": "352f30d6148c145e91e1deaef64f333a6d234e5b"
+    },
+    {
+      "path": "src/upgrade/index.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "6525b581b375be77bb8d5a5a74e1e0b8f8f8b69a",
+      "alpha_blob": "74ed65708a5ab0fef65b0fd6d52e96f39545af27",
+      "combined_blob": "c7409c20c5b0498e6dc4abadeeb83b104b1f1f93"
+    },
+    {
+      "path": "src/workspace-config-values.ts",
+      "disposition": "adapted_combination",
+      "port_blob": null,
+      "alpha_blob": "cdfe04a3797fecf3a2247de8150c42e9e7b42871",
+      "combined_blob": "1e599602f6ec4188bc3927d6f5e1e29a265017ba"
+    },
+    {
+      "path": "src/workspace-config.ts",
+      "disposition": "adapted_combination",
+      "port_blob": "be625dae38a014d1998d0f46fb0e7ea40d1a9bae",
+      "alpha_blob": "11b147b7e434304265d53624837b63cdffe4fc8a",
+      "combined_blob": "d5ab909efbe1ae233a4232160f3ddb55b3cedd81"
+    },
+    {
+      "path": "src/workspace-registration.ts",
+      "disposition": "adopted_alpha",
+      "port_blob": "aed6ff028d7eb0efdcea02dcad26ff6db9d0a478",
+      "alpha_blob": "ddfef584d9af3243977bef15dda084bab70aea60",
+      "combined_blob": "ddfef584d9af3243977bef15dda084bab70aea60"
+    }
+  ],
+  "additional_changed_paths": [
+    "__tests__/workspace-config-editor.test.ts"
+  ],
+  "note": "Per-file object equality classifies the selected comparison snapshots; adapted files may combine behavior and documentation from both branches. Combined hashes include the final documentation. New comparison and validation evidence artifacts are outside the initial 93-path comparison."
+}

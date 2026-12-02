@@ -26,6 +26,8 @@ codegraph sync            # incremental — only changed files
 
 `index --reuse` checks file contents and refreshes changed sources without replacing the database. If extraction settings or the engine version are incompatible with stored results, it re-extracts in place. `index --resume` recovers a compatible interrupted build, rescanning the checkout rather than restarting at an exact scan position. Both target the nearest workspace when no path is supplied; an explicit path must name the workspace itself.
 
+Resume also requires recorded proof that the interrupted run used the same workspace scope and extraction settings. Incompatible or older unproven runs are refused. In-place indexing refuses uncertain discovery and retains previous results for unreadable files; other verified files may have been updated, and the run is reported as incomplete. Files whose earlier extraction stored an error are retried.
+
 ## After an upgrade
 
 A new CodeGraph release often reads code better than the last, and an index built by the older engine misses what the new one adds. `codegraph upgrade` reminds you to rebuild, and `codegraph status` tells you when an index predates the engine you're running, naming the version that built it. Your agent is told too: in each session, the first answer CodeGraph gives it for such a project opens with a one-time warning like this one:
