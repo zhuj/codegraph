@@ -43,6 +43,15 @@ if (!args[0] || args[0].startsWith('--')) {
   process.exit(2);
 }
 const dist = resolve(args[0]);
+const require = createRequire(import.meta.url);
+const { WASM_RUNTIME_FLAGS, NODE_RUNTIME_FLAGS, relaunchWithWasmRuntimeFlagsIfNeeded } =
+  require(join(dist, 'extraction', 'wasm-runtime-flags.js'));
+// The gate calls the library directly, so the CLI's V8 compiler guard never
+// runs for it. Apply that same guard before loading the engine here, and pass
+// its flags to every fresh Node process below: spawn does not inherit execArgv.
+relaunchWithWasmRuntimeFlagsIfNeeded(fileURLToPath(import.meta.url));
+const runtimeFlags = process.versions.bun ? [] : [...NODE_RUNTIME_FLAGS, ...WASM_RUNTIME_FLAGS];
+const nodeArgs = (args) => [...runtimeFlags, ...args];
 const against = valueOf('--against') ? resolve(valueOf('--against')) : null;
 const only = valueOf('--only') ?? '';
 const update = flag('--update');
@@ -117,6 +126,7 @@ const notes = [];
 const fail = (check, project, what) => failures.push({ check, project, what });
 const run = (command, commandArgs, options = {}) =>
   spawnSync(command, commandArgs, { encoding: 'utf8', maxBuffer: 2 ** 30, ...options, env: { ...env, ...(options.env ?? {}) } });
+const runNode = (args, options = {}) => run(node, nodeArgs(args), options);
 const folders = (dir) => (existsSync(dir) ? readdirSync(dir).filter((name) => statSync(join(dir, name)).isDirectory()).sort() : []);
 const sha = (algorithm, data) => createHash(algorithm).update(data).digest('hex');
 
@@ -125,7 +135,7 @@ function generatedProjects() {
   const other = join(work, 'other');
   const large = join(repo, 'scripts', 'benchmarks', 'large-files');
   for (const [script, out, extra] of [['kernel-languages.mjs', kernel, ['', KERNEL_SHAPES]], ['other-languages.mjs', other, []]]) {
-    const made = run(node, [join(large, script), dist, SMALL_MB, ...extra], { env: { BENCH_WRITE: out } });
+    const made = runNode([join(large, script), dist, SMALL_MB, ...extra], { env: { BENCH_WRITE: out } });
     if (made.status !== 0) throw new Error(`${script} could not write its projects:\n${made.stderr}`);
   }
   return [
@@ -198,7 +208,7 @@ function indexed(build, project, keep) {
   cpSync(project.dir, dir, { recursive: true, filter: (source) => !SKIPPED.test(source.slice(project.dir.length)) });
   const limit = Math.max(STOPPED_FLOOR_SECONDS, (expected.projects[project.id]?.budget ?? 100) * STOPPED_AT_BUDGETS);
   const started = Date.now();
-  const made = run(node, ['-e', INDEX, build, dir], { timeout: limit * 1000, killSignal: 'SIGKILL' });
+  const made = runNode(['-e', INDEX, build, dir], { timeout: limit * 1000, killSignal: 'SIGKILL' });
   const seconds = (Date.now() - started) / 1000;
   if (made.error?.code === 'ETIMEDOUT' || made.signal === 'SIGKILL') {
     rmSync(dir, { recursive: true, force: true });
@@ -210,7 +220,7 @@ function indexed(build, project, keep) {
 }
 
 function graphOf(dir) {
-  const dumped = spawnSync(node, [join(repo, 'scripts', 'dump-graph.mjs'), dir], { env, stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 2 ** 31 - 1 });
+  const dumped = spawnSync(node, nodeArgs([join(repo, 'scripts', 'dump-graph.mjs'), dir]), { env, stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 2 ** 31 - 1 });
   if (dumped.status !== 0 || !dumped.stdout) throw new Error(`dump-graph.mjs failed for ${dir}`);
   const counts = {};
   for (const [, section, count] of dumped.stdout.toString('utf8').matchAll(/^== (\w+) \((\d+)\)$/gm)) counts[section] = Number(count);
@@ -228,7 +238,6 @@ function budgetFor(seconds, kept) {
 // Answers
 // ---------------------------------------------------------------------------------------------
 
-const require = createRequire(import.meta.url);
 const { CodeGraph } = require(join(dist, 'index.js'));
 const { ToolHandler } = require(join(dist, 'mcp', 'tools.js'));
 /** The engine's own test of a word written like code (src/mcp/explore-one-symbol.ts). */
@@ -305,7 +314,7 @@ async function answersTo(dir, questions) {
 /** Run a harness on `cases`. What each finished case took, and the case it hung on, if it hung. */
 function watched(script, size, extra, cases, read) {
   return new Promise((done, failed) => {
-    const child = spawn(node, [script, dist, size, ...extra], { env: { ...env, BENCH_CASES: cases.join(',') }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(node, nodeArgs([script, dist, size, ...extra]), { env: { ...env, BENCH_CASES: cases.join(',') }, stdio: ['ignore', 'pipe', 'pipe'] });
     const finished = new Map();
     let out = '';
     let err = '';
@@ -345,7 +354,7 @@ async function growth() {
   ];
   for (const [name, extra, read] of harnesses) {
     const script = join(large, name);
-    const listed = run(node, [script, dist, GROWTH_SIZES[0], ...extra], { env: { BENCH_LIST: '1' } });
+    const listed = runNode([script, dist, GROWTH_SIZES[0], ...extra], { env: { BENCH_LIST: '1' } });
     if (listed.status !== 0) throw new Error(`${name} could not list its cases:\n${listed.stderr}`);
     const cases = listed.stdout.split('\n').filter(Boolean);
     for (const size of GROWTH_SIZES) {
