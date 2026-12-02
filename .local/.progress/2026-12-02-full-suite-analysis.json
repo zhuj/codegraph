@@ -1,0 +1,296 @@
+{
+  "candidate": {
+    "exit_code": 1,
+    "duration_seconds": 972.24,
+    "files": {
+      "total": 1046,
+      "passed": 1026,
+      "failed": 18,
+      "skipped": 2
+    },
+    "tests": {
+      "total": 13600,
+      "passed": 13433,
+      "failed": 95,
+      "expected_failures": 2,
+      "skipped": 70
+    },
+    "unhandled_errors": {
+      "total": 13,
+      "code": "EPERM",
+      "syscall": "listen"
+    },
+    "all_failed_files_socket_related": true,
+    "non_daemon_failures": 0
+  },
+  "baseline": {
+    "release": "v1.6.7",
+    "commit": "1dd70eb2f9987e2110f8962557f467f6107a94ae",
+    "duration_seconds": 88.07,
+    "files": 4,
+    "tests": {
+      "total": 51,
+      "failed": 12,
+      "passed": 38,
+      "skipped": 1
+    },
+    "comparison_scope": "Four focused suites, not a second full-suite run"
+  },
+  "failure_files": [
+    {
+      "file": "cli-unlock.test.ts",
+      "failed": 1,
+      "total": 5,
+      "explicit_eperm_in_json": 1,
+      "failed_case_names": [
+        "codegraph unlock \u2014 daemon artifact recovery (#1553) preserves artifacts when the recorded live daemon answers the socket hello"
+      ]
+    },
+    {
+      "file": "daemon-older-version.test.ts",
+      "failed": 22,
+      "total": 28,
+      "explicit_eperm_in_json": 15,
+      "failed_case_names": [
+        "connectWithHello reports a 0.0.1 daemon as older-version",
+        "connectWithHello reports a 999.0.0 daemon as version-mismatch",
+        "connectWithHello reports a 0.0.0-unknown daemon as version-mismatch",
+        "stopOlderDaemon stops a verified daemon of an older release and clears its lock",
+        "stopOlderDaemon holds the writer slot from before the signal, so it is never free or stale",
+        "stopOlderDaemon gives the writer slot back to an older daemon that does not exit",
+        "stopOlderDaemon leaves the daemon to another launcher already holding the slot to replace it",
+        "stopOlderDaemon never signals a daemon of version 1.6.2",
+        "stopOlderDaemon never signals a daemon of version 1.6.3",
+        "stopOlderDaemon never signals a daemon of version 2.0.0",
+        "stopOlderDaemon never signals a daemon of version 1.6.1-beta.1",
+        "stopOlderDaemon never signals a daemon of version 0.0.0-unknown",
+        "stopOlderDaemon never signals a daemon of version test",
+        "stopOlderDaemon leaves an older lock alone when its socket answers for another process (#1553)",
+        "stopOlderDaemon has nothing to stop without a lock, and leaves a listening socket alone",
+        "a launcher meeting a daemon of another version (#2335) a daemon takes over the writer slot held for it, and only that one",
+        "a launcher meeting a daemon of another version (#2335) a daemon the slot is held for outwaits a candidate still starting in its way",
+        "a launcher meeting a daemon of another version (#2335) keeps the older daemon's sessions read-only through the replacement, even mid-call",
+        "a launcher meeting a daemon of another version (#2335) stops a daemon from an older install and starts one from its own",
+        "a launcher meeting a daemon of another version (#2335) finds an older daemon its probe cannot reach by the project lock, and stops it",
+        "a launcher meeting a daemon of another version (#2335) never stops a daemon from a newer install",
+        "a launcher meeting a daemon of another version (#2335) a session whose own install was upgraded serves reads only once its daemon exits"
+      ]
+    },
+    {
+      "file": "daemon-pid-reuse.test.ts",
+      "failed": 1,
+      "total": 1,
+      "explicit_eperm_in_json": 0,
+      "failed_case_names": [
+        "Shared MCP daemon (issue #411) takes over after SIGKILL even when the stale PID has been reused (#1553)"
+      ]
+    },
+    {
+      "file": "daemon-project-gone.test.ts",
+      "failed": 1,
+      "total": 11,
+      "explicit_eperm_in_json": 0,
+      "failed_case_names": [
+        "a running daemon exits once its project is deleted (#3245) stops serving, closes the index and drops its registry record"
+      ]
+    },
+    {
+      "file": "daemon-proof.test.ts",
+      "failed": 6,
+      "total": 16,
+      "explicit_eperm_in_json": 4,
+      "failed_case_names": [
+        "the daemon answers a challenge in its handshake (#3284) proves it holds this user's key, for the path it listens on, before the session starts",
+        "the daemon answers a challenge in its handshake (#3284) sends no proof line to a client-hello without a challenge",
+        "the hook sends a prompt only to a daemon that proves it runs as this user (#3284) asks a daemon that proves it, with the prompt as the query",
+        "the hook sends a prompt only to a daemon that proves it runs as this user (#3284) sends no prompt to a daemon that answers under another key, as a stand-in another user put there would",
+        "the hook sends a prompt only to a daemon that proves it runs as this user (#3284) sends no prompt to a daemon that answers with this user's proof for another path, relayed from elsewhere",
+        "the hook sends a prompt only to a daemon that proves it runs as this user (#3284) sends no prompt to a daemon that answers no challenge, and gives up on it within the handshake time"
+      ]
+    },
+    {
+      "file": "daemon-registry.test.ts",
+      "failed": 8,
+      "total": 19,
+      "explicit_eperm_in_json": 8,
+      "failed_case_names": [
+        "daemon-registry confirms daemon termination (refused: false)",
+        "daemon-registry confirms daemon termination (refused: true)",
+        "daemon-registry waits for a daemon that has closed its socket but is still shutting down",
+        "daemon-registry waits for a daemon that has released its lock but not yet exited",
+        "daemon-registry still reports a daemon whose shutdown never finishes, without force-killing it",
+        "daemon-registry preserves a newer lock installed during a successful stop identity probe",
+        "daemon-registry keeps a registry entry whose socket hello matches its PID and version",
+        "daemon-registry preserves a replacement lock written while stale identity is probed"
+      ],
+      "baseline_failed_case_names_identical": true
+    },
+    {
+      "file": "daemon-silent-holder.test.ts",
+      "failed": 3,
+      "total": 9,
+      "explicit_eperm_in_json": 0,
+      "failed_case_names": [
+        "a probe of a pipe holder that never says hello gives up after the hello timeout it is given",
+        "a session whose daemon never says hello serves the first tool call in-process within the connect budget",
+        "a session whose daemon never says hello hands the session to the daemon that replaces the silent one"
+      ]
+    },
+    {
+      "file": "daemon-socket-shared-folder.test.ts",
+      "failed": 2,
+      "total": 16,
+      "explicit_eperm_in_json": 2,
+      "failed_case_names": [
+        "the prompt hook reaches the daemon of a project whose folder others can write to (#3417) reaches it on the temp-directory socket when .codegraph/ is group-writable",
+        "the prompt hook reaches the daemon of a project whose folder others can write to (#3417) still reaches it in the project when only this user can write to .codegraph/"
+      ]
+    },
+    {
+      "file": "index-daemon-rebuild.test.ts",
+      "failed": 1,
+      "total": 3,
+      "explicit_eperm_in_json": 0,
+      "failed_case_names": [
+        "keeps an active client from reopening SQLite during rebuild and serves the new graph afterward"
+      ],
+      "baseline_failed_case_names_identical": true
+    },
+    {
+      "file": "mcp-daemon.test.ts",
+      "failed": 20,
+      "total": 26,
+      "explicit_eperm_in_json": 0,
+      "failed_case_names": [
+        "Shared MCP daemon (issue #411) stops despite a socket still waiting for its client hello (#1963)",
+        "Shared MCP daemon (issue #411) a disconnect before client hello leaves no phantom session and the idle reaper exits (#1356)",
+        "Shared MCP daemon (issue #411) two invocations share ONE detached daemon; both attach as proxies",
+        "Shared MCP daemon (issue #411) warns once per proxied client when the shared project index is stale (#1852)",
+        "Shared MCP daemon (issue #411) does not repeat a daemon-delivered warning after proxy failover (#1852)",
+        "Shared MCP daemon (issue #411) concurrent launchers converge on a single daemon (lockfile race \u2014 must-fix 1)",
+        "Shared MCP daemon (issue #411) daemon survives the first client dying; a second client keeps working (must-fix 2 / #277)",
+        "Shared MCP daemon (issue #411) proxy fallback enables the query pool when no live writer holds the project",
+        "Shared MCP daemon (issue #411) clears a stale (dead-pid) lockfile and a fresh daemon takes over",
+        "Shared MCP daemon (issue #411) preserves paired daemon/writer locks when their live PID may have been reused",
+        "Shared MCP daemon (issue #411) proxy falls back to read-only mode on a daemon version mismatch (writer: null)",
+        "Shared MCP daemon (issue #411) proxy falls back to read-only mode on a daemon version mismatch (writer: daemon)",
+        "Shared MCP daemon (issue #411) proxy falls back to read-only mode on a daemon version mismatch (writer: fallback)",
+        "Shared MCP daemon (issue #411) proxy serves in-process when the daemon cannot prove it runs as this user (proof: wrong)",
+        "Shared MCP daemon (issue #411) proxy serves in-process when the daemon cannot prove it runs as this user (proof: none)",
+        "Shared MCP daemon (issue #411) does NOT reap a live-but-quiet client on the inactivity backstop (#692)",
+        "Shared MCP daemon (issue #411) daemon idle-times-out after the last client disconnects",
+        "Shared MCP daemon (issue #411) proxy survives the daemon dying mid-session and keeps serving (#662)",
+        "Shared MCP daemon (issue #411) a proxy serving in-process hands the writer lock back to a fresh daemon (#2277)",
+        "Shared MCP daemon (issue #411) a read-only in-process session moves to the shared daemon once one can start (#2277)"
+      ]
+    },
+    {
+      "file": "mcp-projectpath-lifecycle.test.ts",
+      "failed": 2,
+      "total": 23,
+      "explicit_eperm_in_json": 2,
+      "failed_case_names": [
+        "MCP explicit projectPath lifecycle (#1835) takes over when a real daemon owner exits",
+        "MCP explicit projectPath lifecycle (#1835) retains a daemon while either accessing engine remains connected"
+      ],
+      "baseline_failed_case_names_identical": true
+    },
+    {
+      "file": "mcp-stdout-failure.test.ts",
+      "failed": 1,
+      "total": 3,
+      "explicit_eperm_in_json": 0,
+      "failed_case_names": [
+        "MCP stdio output failure (#2991) detaches the local proxy from the shared daemon and leaves the daemon's other clients alone"
+      ]
+    },
+    {
+      "file": "mcp-workspace-registration.test.ts",
+      "failed": 1,
+      "total": 11,
+      "explicit_eperm_in_json": 1,
+      "failed_case_names": [
+        "explicit MCP workspace registration preserves each proxy launch directory through a shared daemon rooted at the workspace"
+      ]
+    },
+    {
+      "file": "mcp-writer-lock.test.ts",
+      "failed": 1,
+      "total": 6,
+      "explicit_eperm_in_json": 0,
+      "failed_case_names": [
+        "issue #1740 \u2014 direct-mode writer lock default daemon mode still allows two proxies to share one writer"
+      ],
+      "baseline_failed_case_names_identical": true
+    },
+    {
+      "file": "prompt-hook-daemon-busy.test.ts",
+      "failed": 2,
+      "total": 9,
+      "explicit_eperm_in_json": 2,
+      "failed_case_names": [
+        "the hook reads a busy daemon as no daemon (#3284) is unavailable, so the hook explores itself, when the daemon answers busy",
+        "the hook reads a busy daemon as no daemon (#3284) skips a line that answers another request, and reads the one that answers its own"
+      ]
+    },
+    {
+      "file": "prompt-hook-daemon.test.ts",
+      "failed": 16,
+      "total": 19,
+      "explicit_eperm_in_json": 11,
+      "failed_case_names": [
+        "exploreViaDaemon \u2014 the hook asking a running daemon (#3284) returns what the daemon answered, having asked with the prompt as the query",
+        "exploreViaDaemon \u2014 the hook asking a running daemon (#3284) is unavailable when the daemon is another version",
+        "exploreViaDaemon \u2014 the hook asking a running daemon (#3284) is unavailable when the daemon does not know the request",
+        "exploreViaDaemon \u2014 the hook asking a running daemon (#3284) is unavailable when the daemon answers with an error result or with nothing to inject",
+        "exploreViaDaemon \u2014 the hook asking a running daemon (#3284) times out at the deadline when the daemon never answers",
+        "exploreViaDaemon \u2014 the sockets the hook trusts on macOS and Linux (#3284) never sends the prompt to a socket another user created",
+        "exploreViaDaemon \u2014 the sockets the hook trusts on macOS and Linux (#3284) never follows a link left where the daemon socket goes",
+        "exploreViaDaemon \u2014 the sockets the hook trusts on macOS and Linux (#3284) never trusts a socket in a folder where others can replace it (mode 777)",
+        "exploreViaDaemon \u2014 the sockets the hook trusts on macOS and Linux (#3284) never trusts a socket in a folder where others can replace it (mode 775, what a umask of 0002 gives a new folder)",
+        "exploreViaDaemon \u2014 the sockets the hook trusts on macOS and Linux (#3284) never trusts a socket in a folder where others can replace it (mode 757)",
+        "exploreViaDaemon \u2014 the sockets the hook trusts on macOS and Linux (#3284) trusts its own socket in a shared folder that has the sticky bit, like /tmp",
+        "prompt-hook front-loads from a running daemon (#3284) injects the daemon\u2019s answer when one is running for the project",
+        "prompt-hook front-loads from a running daemon (#3284) runs its own explore under CODEGRAPH_NO_DAEMON=1, daemon or not",
+        "prompt-hook front-loads from a running daemon (#3284) injects nothing, and soon, when the daemon does not answer by the deadline",
+        "prompt-hook front-loads from a running daemon (#3284) runs its own explore when the daemon answers busy",
+        "prompt-hook front-loads from a running daemon (#3284) runs its own explore when the daemon cannot prove it runs as this user"
+      ]
+    },
+    {
+      "file": "proxy-connect.test.ts",
+      "failed": 6,
+      "total": 7,
+      "explicit_eperm_in_json": 6,
+      "failed_case_names": [
+        "connectWithHello \u2014 socket is never left without an error listener (#974) returns a socket that has an error listener and never throws on error",
+        "connectWithHello \u2014 socket is never left without an error listener (#974) still reports version-mismatch (and that path does not throw)",
+        "connectWithHello \u2014 the daemon proves it runs as this user (#3284) hands over the session stream intact once the proof matches",
+        "connectWithHello \u2014 the daemon proves it runs as this user (#3284) is unproven, and gets no session, when the daemon answers under another key, as a stand-in another user put there would",
+        "connectWithHello \u2014 the daemon proves it runs as this user (#3284) is unproven, and gets no session, when the daemon answers with this user's proof for another path, relayed from elsewhere",
+        "connectWithHello \u2014 the daemon proves it runs as this user (#3284) is unproven, and gets no session, when the daemon answers no challenge"
+      ]
+    },
+    {
+      "file": "proxy-shutdown.test.ts",
+      "failed": 1,
+      "total": 2,
+      "explicit_eperm_in_json": 1,
+      "failed_case_names": [
+        "local proxy shutdown (#2311) starts no engine for client input that arrives once shutdown has begun"
+      ]
+    }
+  ],
+  "passing_corrected_fixtures": {
+    "background-sync.test.ts": 15,
+    "mcp-staleness-banner.test.ts": 38,
+    "generated-flag-index.test.ts": 10,
+    "registry-synthesis-reuse.test.ts": 14
+  },
+  "evidence_files": [
+    "rebuild-full-suite.log",
+    "rebuild-full-suite-results.json",
+    "rebuild-baseline-socket.log",
+    "rebuild-baseline-socket-results.json"
+  ]
+}

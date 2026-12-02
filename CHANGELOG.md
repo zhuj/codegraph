@@ -12,6 +12,40 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### New Features
+
+- Standalone bundles now include Bun, and the compiled library also runs under Bun 1.4.4 or later.
+- Animated indexing and sync progress shows the current directory in brackets without redrawing for every file or directory change.
+- Dynamic-dispatch linking reuses bounded source-line offsets and avoids unnecessary language scans and large temporary edge arrays.
+- Large workspace updates show which Go, interface, or C/C++ linking pass is running and when the results are being saved.
+
+- Configure multiple scan directories, exclusions, and the background sync interval in `.codegraph/config.yaml`, with immediate manual `index` and `sync` commands.
+- Commands discover the nearest `.codegraph` directory or symlink below your home directory, including a workspace whose index has not been built yet.
+- Background rescans recover missed file events and reload workspace settings without restarting the server.
+- The default background sync interval is now 10 minutes to reduce repeated scans of large workspaces without changing your explicit settings.
+- Recover an interrupted build with `codegraph index --resume` without discarding compatible work already saved to the index.
+- Rebuild an existing index with `codegraph index --reuse` to keep compatible unchanged files in place while refreshing edited sources.
+
+### Fixes
+
+- Upgrading from either the custom 1.6.5 branch or upstream 1.6.7 preserves existing indexes and enables searchable object members alongside reusable extraction results.
+- Rebuilding through the library keeps other writers out until indexing finishes, and `codegraph index --quiet` still explains a failure to acquire the writer lock.
+- Linking methods in a large source file reuses its line offsets throughout the pass instead of repeatedly scanning the file when it outgrows the cache.
+- Workspace configuration updates preserve comments and refuse unsafe file replacements, while oversized or non-regular configuration files are rejected without blocking.
+- Go indexing avoids checking unrelated types when linking interfaces and batches receiver lookups for methods declared in separate files.
+- Sync keeps indexed results when it cannot verify a source file or directory because of a filesystem error.
+- Sync reads stored file metadata in small batches and avoids reopening files whose timestamps changed without a content change.
+- Animated progress refreshes paths, counts, and phases only when its animation advances, keeping terminal output calm during fast scanning and indexing.
+- When no project `.codegraph` is found below your home directory, CLI commands, MCP startup, and prompt hooks use the current directory without automatically selecting an indexed child project.
+- Per-user data in `~/.codegraph` no longer redirects project initialization to your home directory.
+- TypeScript type-only star re-exports no longer trigger false parse warnings, and type references resolve through these barrel files.
+- Type-export preprocessing preserves matching examples inside templates, comments, regular expressions, and JSX text, keeping stored signatures and documentation intact.
+- Git sync hooks recognize their project through Windows path aliases, including hooks created by an older installation.
+
+### Security
+
+- Anonymous telemetry and automatic update checks now require explicit opt-in, and the installer defaults to declining optional external interactions.
+- The stdio MCP server keeps its local IPC transport without exposing auxiliary TCP or HTTP ports.
 
 ## [1.6.7] - 2026-11-30
 

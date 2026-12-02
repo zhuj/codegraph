@@ -11,7 +11,9 @@ codegraph serve --mcp
 
 The server introduces itself with a display name, CodeGraph, and its logo, so an agent or editor that shows them, like the Codex app, lists it by name and logo.
 
-When a `.codegraph/` index exists, the agent gets the tool below. It's listed in a workspace with **no** index of its own too: a call can name any indexed project — a service inside a monorepo, say — with its `projectPath` argument, and for a project that isn't indexed, CodeGraph tells the agent to carry on with its built-in tools. Indexing stays your decision.
+The server communicates over stdio; its shared daemon uses local Unix-domain sockets or Windows named pipes. It opens no auxiliary TCP/HTTP ports. Telemetry and automatic update checks are disabled unless explicitly enabled.
+
+The server resolves the nearest `.codegraph` directory or directory symlink, searching upward from its working directory or the client's project path and stopping before the home directory when starting inside it. A closer workspace without an initialized index is not skipped. Tools remain available even without a local index: a call can name another indexed project with `projectPath`, or get initialization guidance for an unindexed project and continue with built-in tools. Indexing stays your decision. Set scan directories, exclusions, and the background sync rate in `.codegraph/config.yaml` as described in [Configuration](/codegraph/getting-started/configuration/).
 
 ## One tool by default: `codegraph_explore`
 
@@ -46,6 +48,12 @@ CODEGRAPH_MCP_TOOLS=explore,node,search,callers
 ```
 
 Each also has a CLI equivalent (`codegraph node` / `query` / `callers` / `callees` / `impact` / `files` / `status`) for scripts and non-MCP harnesses.
+
+## Register a scan directory
+
+The optional `codegraph_register` tool writes workspace configuration and indexes newly enrolled source. It is disabled by default. To enable it, include `register` in the server's `CODEGRAPH_MCP_TOOLS`, for example `explore,register`, and restart any shared daemon that was started without that opt-in.
+
+Opening a session from a subdirectory selects the nearest workspace without enrolling the directory. An approved registration call can enroll that session's current directory, or an explicit directory within the selected workspace, like bare CLI `codegraph index` from a descendant. Keep client approval enabled for this write operation. Replace any wildcard permission that auto-approves all CodeGraph tools with explicit read-tool permissions before enabling registration.
 
 ## When the index is older than CodeGraph
 

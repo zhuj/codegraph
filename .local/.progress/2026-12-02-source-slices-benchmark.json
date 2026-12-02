@@ -1,0 +1,120 @@
+{
+  "node": "v24.22.3",
+  "workload": "200 two-line slices; fresh cache per sample",
+  "results": [
+    {
+      "dist": "/workspace/scratch/8d23e7719d29/source-slices-baseline/dist",
+      "megabytes": 0.3,
+      "sourceBytes": 314577,
+      "reads": 200,
+      "samples": 5,
+      "medianMs": 0.7139379999999989,
+      "minMs": 0.39638800000000174,
+      "retainedBytes": 815730,
+      "retainedFiles": 1,
+      "digest": "1b917cc4c43e88a0f2d23f287a7ff2726aabc586522d53cec0f27e6b69b2c897",
+      "measuredMs": [
+        1.376137,
+        0.7139379999999989,
+        0.6911839999999998,
+        1.2209029999999998,
+        0.39638800000000174
+      ]
+    },
+    {
+      "dist": "/workspace/scratch/8d23e7719d29/source-slices-ported/dist",
+      "megabytes": 0.3,
+      "sourceBytes": 314577,
+      "reads": 200,
+      "samples": 5,
+      "medianMs": 0.5893300000000039,
+      "minMs": 0.42058500000000265,
+      "retainedBytes": 675906,
+      "retainedFiles": 1,
+      "digest": "1b917cc4c43e88a0f2d23f287a7ff2726aabc586522d53cec0f27e6b69b2c897",
+      "measuredMs": [
+        0.8116950000000003,
+        0.7689309999999949,
+        0.5893300000000039,
+        0.42058500000000265,
+        0.5054730000000021
+      ]
+    },
+    {
+      "dist": "/workspace/scratch/8d23e7719d29/source-slices-baseline/dist",
+      "megabytes": 1.2,
+      "sourceBytes": 1258308,
+      "reads": 200,
+      "samples": 5,
+      "medianMs": 1.0084019999999896,
+      "minMs": 0.9116969999999895,
+      "retainedBytes": 3262440,
+      "retainedFiles": 1,
+      "digest": "1b917cc4c43e88a0f2d23f287a7ff2726aabc586522d53cec0f27e6b69b2c897",
+      "measuredMs": [
+        1.0084019999999896,
+        0.9116969999999895,
+        1.2044779999999946,
+        0.9524679999999961,
+        5.100939999999994
+      ]
+    },
+    {
+      "dist": "/workspace/scratch/8d23e7719d29/source-slices-ported/dist",
+      "megabytes": 1.2,
+      "sourceBytes": 1258308,
+      "reads": 200,
+      "samples": 5,
+      "medianMs": 0.9197180000000031,
+      "minMs": 0.8728569999999962,
+      "retainedBytes": 2703180,
+      "retainedFiles": 1,
+      "digest": "1b917cc4c43e88a0f2d23f287a7ff2726aabc586522d53cec0f27e6b69b2c897",
+      "measuredMs": [
+        0.9804599999999937,
+        0.9197180000000031,
+        1.0753930000000054,
+        0.8728569999999962,
+        0.9137599999999964
+      ]
+    },
+    {
+      "dist": "/workspace/scratch/8d23e7719d29/source-slices-baseline/dist",
+      "megabytes": 3.9,
+      "sourceBytes": 4089447,
+      "reads": 200,
+      "samples": 5,
+      "medianMs": 654.6384239999999,
+      "minMs": 597.6356710000005,
+      "retainedBytes": 0,
+      "retainedFiles": 0,
+      "digest": "1b917cc4c43e88a0f2d23f287a7ff2726aabc586522d53cec0f27e6b69b2c897",
+      "measuredMs": [
+        654.6384239999999,
+        723.7763050000001,
+        636.0958780000001,
+        726.641455,
+        597.6356710000005
+      ]
+    },
+    {
+      "dist": "/workspace/scratch/8d23e7719d29/source-slices-ported/dist",
+      "megabytes": 3.9,
+      "sourceBytes": 4089447,
+      "reads": 200,
+      "samples": 5,
+      "medianMs": 2.622172000000319,
+      "minMs": 2.5920470000000932,
+      "retainedBytes": 8784886,
+      "retainedFiles": 1,
+      "digest": "1b917cc4c43e88a0f2d23f287a7ff2726aabc586522d53cec0f27e6b69b2c897",
+      "measuredMs": [
+        2.622172000000319,
+        2.8514479999994364,
+        2.5920470000000932,
+        2.610544000000118,
+        2.9710890000005747
+      ]
+    }
+  ]
+}

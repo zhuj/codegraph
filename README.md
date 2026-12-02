@@ -134,7 +134,7 @@ codegraph init
 
 ### 4. No more syncing!
 
-Auto-sync is enabled by default. CodeGraph watches the project and updates the graph on every file change — while your agent edits code, or you add, modify, or delete files. **The index is never stale, and there is nothing to re-run.**
+Background sync is enabled by default. CodeGraph watches the selected scan directories and coalesces changes at the interval in `.codegraph/config.yaml` (600 seconds by default); periodic rescans also recover missed file events. Run `codegraph sync` to apply changes immediately.
 
 ### Uninstall
 
@@ -274,7 +274,7 @@ CodeGraph's parsing engine is a **native Rust kernel**: 20 languages — TypeScr
 
 - **On a workstation:** the full parallel pipeline — native parse workers, a multi-worker resolver pool that engages the moment it pays for itself, memory-gated analysis caches. The Swift compiler repository (27k files of Swift and C++) fresh-indexes in about 100 seconds; a one-file edit re-syncs in ~4.
 - **On a 2-core / 6GB VPS:** the same graph, from a pipeline tuned to *finish* — the Linux kernel (70k files, 2M symbols, 6.4M relationships) indexes to completion in under 12 minutes where RAM-first designs run out of memory before reaching 1%.
-- **Every day after day one:** saving a file updates the graph in well under a second — the watcher fires 300ms after a lone save and syncs exactly what changed (~0.3s of work on a 4,400-file project, ~0.4s on the 27,000-file Swift compiler repo), never re-scanning the tree. Measured against the fastest competing indexer's re-index-on-change: 2–7× faster on medium and larger repos across a 31-repo, 30-language benchmark — and the gap widens with repo size, because their cost grows with the repository and ours grows with the change.
+- **Incremental work after the first index:** an event-driven sync processes the changed files without a full tree scan (~0.3s of work on a 4,400-file project, ~0.4s on the 27,000-file Swift compiler repo). These are processing times; automatic sync starts according to the configured background interval, and periodic rescans recover missed events. The incremental path measured 2–7× faster than the fastest competing indexer's re-index-on-change on medium and larger repos across a 31-repo, 30-language benchmark — and the gap widens with repo size, because their cost grows with the repository and ours grows with the change.
 
 ---
 
@@ -287,7 +287,7 @@ CodeGraph's parsing engine is a **native Rust kernel**: 20 languages — TypeScr
 | **Surgical Context** | One tool call returns entry points, related symbols, and code snippets — no slow file-by-file exploration |
 | **Full-Text Search** | Find code by name instantly across your entire codebase, powered by FTS5 |
 | **Impact Analysis** | Trace callers, callees, and the full impact radius of any symbol before making changes |
-| **Always Fresh** | File watcher uses native OS events (FSEvents/inotify/ReadDirectoryChangesW) with debounced auto-sync — the graph stays current as you code, zero config |
+| **Background Sync** | Native file events and periodic rescans update the configured workspace directories; MCP responses identify known pending edits while they wait for sync |
 | **20+ Languages** | TypeScript, JavaScript, ArkTS, Python, Go, Rust, Java, C#, VB.NET, PHP, Ruby, C, C++, CUDA, Objective-C, Metal, Swift, Kotlin, Scala, Dart, Lua, Luau, R, Nix, Erlang, CFML, COBOL, Solidity, Terraform/OpenTofu, Svelte, Vue, Astro, Razor/Blazor, Liquid, Pascal/Delphi |
 | **Framework-aware Routes** | Recognizes web-framework routing files and links URL patterns to their handlers across more than 20 web frameworks and routers |
 | **Mixed iOS / React Native / Expo** | Closes cross-language flows that static parsing misses: Swift ↔ ObjC bridging, React Native legacy bridge + TurboModules + Fabric view components, native → JS event emitters, Expo Modules |
@@ -295,27 +295,21 @@ CodeGraph's parsing engine is a **native Rust kernel**: 20 languages — TypeScr
 | **100% Local** | No data leaves your machine. No API keys. No external services. SQLite database only |
 
 <details>
-<summary><strong>How auto-syncing works — and why you don't need to run <code>codegraph sync</code> manually</strong></summary>
+<summary><strong>How automatic sync and freshness warnings work</strong></summary>
 
-When your agent (Claude Code, Cursor, Codex, opencode) launches `codegraph serve --mcp`, three layers keep the index in step with your code — and make sure the agent never gets a silent wrong answer in the brief window between an edit and the next sync:
+When your agent (Claude Code, Cursor, Codex, opencode) launches `codegraph serve --mcp`, automatic indexing and freshness warnings work together:
 
-1. **File watcher with debounced auto-sync.** A native FSEvents / inotify / ReadDirectoryChangesW watcher captures every source-file create / modify / delete and triggers a re-index after a debounce window (default `2000ms`, tunable via `CODEGRAPH_WATCH_DEBOUNCE_MS`, clamped to `[100ms, 60s]`). Bursts of edits collapse into a single sync. On a large TypeScript or Vue repo nearly every edit also asks for a repo-wide rebuild of the synthesized callback and event edges; `CODEGRAPH_SYNTH_MIN_INTERVAL_MS` (1s to 24h) bounds how often that runs, and a rebuild a sync puts off runs when the interval is up. Until then those edges can be that far behind the code, and tool output doesn't say so.
+1. **File watcher and periodic rescans.** A native FSEvents / inotify / ReadDirectoryChangesW watcher collects source-file changes in the configured scan directories. New workspaces explicitly set `background.intervalSeconds: 600`; automatic file-change batches follow that rate, and periodic rescans recover missed events. Existing projects without a YAML background stanza retain the legacy event debounce: `2000ms` for a burst and a shorter quiet window for a lone save, tunable via `CODEGRAPH_WATCH_DEBOUNCE_MS` within `[100ms, 60s]`. On a large TypeScript or Vue repo nearly every sync also asks for a repo-wide rebuild of the synthesized callback and event edges; `CODEGRAPH_SYNTH_MIN_INTERVAL_MS` (1s to 24h) bounds how often that runs, and a rebuild a sync puts off runs when the interval is up. Until then those edges can be that far behind the code, and tool output doesn't say so.
 
-2. **Per-file staleness banner.** During the brief debounce window, MCP tool responses that would reference a still-pending file prepend a `⚠️` banner naming it and telling the agent to `Read` it directly. Pending files NOT referenced by the response surface as a small footer instead. Either way, the agent gets an explicit signal — validated with Claude Code, where the agent literally says "Reading the file directly for the live content" before opening it.
+2. **Per-file staleness banner.** Between an edit and the next sync, MCP tool responses that would reference a still-pending file prepend a `⚠️` banner naming it and telling the agent to `Read` it directly. Pending files not referenced by the response surface as a small footer instead. The agent can use the current source while the index catches up.
 
-3. **Connect-time catch-up.** When the MCP server (re)connects, codegraph runs a fast `(size, mtime)` + content-hash reconciliation against the working tree before answering the first query — so edits made while no MCP server was running (a `git pull` from the terminal, edits from another editor, a previous agent session that exited) get absorbed on the next session's first tool call.
+3. **Connect-time catch-up.** When background indexing is enabled, connection-time reconciliation checks for edits made while no MCP server was running, such as a `git pull` or an edit from another editor. Tool calls wait for this work up to a bounded timeout; longer reconciliations finish in the background. Disabling background indexing also disables automatic catch-up.
 
-```
-agent writes src/Widget.ts
-  → watcher fires (<100ms)
-  → debounce (default 2s)
-  → sync; Widget.ts is in the index
-  → next agent query sees it
-```
+Run `codegraph sync` whenever you need changes applied immediately. It does not wait for the background interval. Set `background.enabled: false` or `background.intervalSeconds: 0` to disable automatic indexing.
 
-**Verify any time** with `codegraph status` (CLI). If anything is pending, you'll see a `### Pending sync:` section naming the files and their edit age.
+The MCP `codegraph_status` tool lists edits known to its watcher under **Pending sync**, with their age. The CLI `codegraph status` reports the saved index's health and statistics.
 
-The handful of cases where manual `codegraph sync` makes sense: the watcher is disabled (sandboxed environments, or `CODEGRAPH_NO_DAEMON=1`), or you're scripting against the index outside an agent session and want a pre-flight sync at the start of your script.
+Manual sync is also useful when background indexing or watching is disabled, or before a script or CI run. `CODEGRAPH_NO_DAEMON=1` selects direct MCP mode and does not by itself disable watching; `CODEGRAPH_NO_WATCH=1` does.
 
 → Full deep-dive in [Guides → Indexing a Project](https://colbymchenry.github.io/codegraph/guides/indexing/#stay-fresh-automatically).
 
@@ -444,7 +438,7 @@ cd your-project
 codegraph init
 ```
 
-Builds the per-project knowledge graph index, which then auto-syncs on every file change. A single global `codegraph install` works in every project you open — no need to re-run the installer per project. Add `--yes` to skip every prompt (scripts / CI / container bootstraps).
+Builds the per-project knowledge graph index and creates `.codegraph/config.yaml` with the workspace's background sync settings. A single global `codegraph install` works in every project you open — no need to re-run the installer per project. Add `--yes` to skip every prompt (scripts / CI / container bootstraps).
 
 That's it — your agent will use CodeGraph tools automatically when a `.codegraph/` directory exists.
 
@@ -477,13 +471,13 @@ npm install -g @colbymchenry/codegraph
 {
   "permissions": {
     "allow": [
-      "mcp__codegraph__*"
+      "mcp__codegraph__codegraph_explore"
     ]
   }
 }
 ```
 
-<sub>One wildcard auto-approves every CodeGraph tool — `codegraph_explore` is the only one listed by default, but if you re-enable others via `CODEGRAPH_MCP_TOOLS` they're already permitted, no prompt.</sub>
+<sub>Auto-approve read tools individually. A wildcard would also auto-approve the optional workspace registration tool, which writes configuration and the index.</sub>
 
 </details>
 
@@ -543,9 +537,13 @@ codegraph                         # Run interactive installer
 codegraph install                 # Run installer (explicit)
 codegraph uninstall               # Remove CodeGraph from your agents AND the CLI (--keep-cli for configs only)
 codegraph init [path]             # Initialize a project + build its graph (one step; --local-only keeps .codegraph/ out of git)
+codegraph config list             # View workspace settings (use --help for edit commands)
 codegraph uninit [path]           # Remove CodeGraph from a project (--force to skip prompt)
-codegraph index [path]            # Rebuild the full index from scratch (--quiet for less output; --force to allow a home folder or drive root)
+codegraph index [path]            # Rebuild at the workspace root, or enroll the current subdirectory when called without a path
+codegraph index --reuse [path]    # Scan the existing workspace and reuse compatible file results
+codegraph index --resume [path]   # Recover a compatible interrupted index without discarding committed work
 codegraph sync [path]             # Incremental update
+codegraph sync --verify-content [path]  # Check contents even when file metadata matches
 codegraph status [path]           # Show statistics (--json, --strict)
 codegraph unlock [path]           # Remove a stale lock file that's blocking indexing
 codegraph query <search>          # Search symbols (--kind, --limit, --json)
@@ -565,6 +563,95 @@ codegraph upgrade [version]       # Update to the latest release (--check, --for
 codegraph version                 # Print the installed version (also -v, --version)
 codegraph help [command]          # Show help, optionally for one command
 ```
+
+Use `codegraph sync` for ordinary edits. A regular full scan can skip reading
+files with unchanged metadata. Use `codegraph sync --verify-content` (or
+`cg.sync({ verifyContent: true })` in the SDK) after a timestamp-preserving copy
+or restore, or when you cannot trust filesystem notifications. Verification
+reads more files and still honors scan scope and source size limits.
+
+Use `codegraph index --reuse` to scan an initialized workspace without replacing
+its database. CodeGraph checks file contents, reuses compatible unchanged results,
+and reparses changed files. If extraction settings or the engine version no longer
+match, it re-extracts in place. Graph-wide linking can still run. Without a path,
+`--reuse` targets the nearest workspace even from a subdirectory; an explicit path
+must name the workspace itself.
+
+Use `codegraph index --resume` for a compatible interrupted build or plain
+`codegraph index` at the workspace root to rebuild from scratch. SDK callers
+with an open graph can use `cg.indexAll()` for the in-place behavior.
+
+### Run the compiled CLI with Bun
+
+From a built checkout, you can opt in to Bun 1.4.4 or later:
+
+```bash
+bun dist/bin/codegraph.js --version
+bun dist/bin/codegraph.js sync /path/to/project
+```
+
+Standalone release bundles include Bun, so you do not need to install it separately. The compiled library also supports Node.js. On Bun, CodeGraph uses the `node:sqlite` compatibility layer and loads the same optional Rust addon as on Node.js when a compatible binary is available. Set `CODEGRAPH_KERNEL=0` to use the WASM extractor instead.
+
+### Indexing progress and linking performance
+
+Interactive `init`, `index`, and `sync` show the directory currently being
+processed next to the phase gauge, for example:
+
+```text
+│  ◆ Parsing code               ━━━━━━━━━━━━━────────────  52% [src/schemas]
+│  ◆ Linking dynamic dispatch   ━━━━━━━━━━━━━━━━━────────  68% [src/subsystems]
+```
+
+Paths are relative to the selected workspace. `[.]` means the workspace root or
+an operation over the whole graph. With parallel workers, the hint is the most
+recently updated **active** worker's directory, not the last completed file or
+one waiting in the queue. Finished and failed workers stop contributing a path.
+
+Directory, phase, count, and percentage changes only update stored state. The
+animation samples the latest values once per existing 150-millisecond shimmer
+tick, including when the main thread is busy; the star's shape still changes
+every third tick. With colors disabled, only those star-shape changes redraw the
+gauge. Processing never triggers a redraw or sends a progress message,
+and there is no separate path or count refresh timer. Updates between ticks are
+coalesced without losing the latest value. Completed-phase lines are buffered and
+printed once when the operation finishes. Long paths are abbreviated to fit and
+terminal control characters are escaped. Redirected output keeps the existing
+plain, per-phase log format.
+
+`Resolving refs` measures reference batches, not the whole index build. After
+the batches finish, large runs may show **Rebuilding database indexes** before
+dynamic linking. **Resolving deferred links** and **Finalizing database** name
+the follow-up work without reporting a percentage when there is no known total.
+
+Linking retains its existing passes, coverage, ordering and confidence rules.
+Source-line slicing uses a bounded per-context cache, callback dispatchers are
+looked up by channel rather than repeatedly scanning the whole candidate list,
+and the final edge merge avoids an extra flattened copy of every pass result.
+
+To diagnose the remaining expensive passes on a particular project:
+
+```bash
+CODEGRAPH_SYNTH_TIMINGS=1 codegraph index
+```
+
+Use `CODEGRAPH_SYNTH_TIMINGS=all` to include short passes. The
+`callback-synthesis` total includes publication on sync; worker pass timings
+can overlap with input collection, so don't add them together.
+
+For a large change set, try `CODEGRAPH_SYNC_PARSE_WORKERS=4 codegraph sync`.
+Sync parsing is serial by default. The opt-in uses up to four available workers
+for changed files that fit in its source cache. It trades memory for faster
+parsing; graph writes still happen in order.
+
+The local synthetic hotspot benchmark can be run against two built revisions:
+
+```bash
+node scripts/benchmark-synthesis-tail.cjs /path/to/baseline/dist
+node scripts/benchmark-synthesis-tail.cjs /path/to/updated/dist
+```
+
+Compare the output edge digests as well as timings. These isolated pass timings
+are not a promise of the same speedup for a complete project index.
 
 ### `codegraph affected`
 
@@ -601,7 +688,7 @@ fi
 
 ## MCP Tools
 
-When running as an MCP server, CodeGraph exposes a **single tool** — `codegraph_explore`. Measured agent behavior showed that one strong tool steers agents better than a menu of narrower ones — fewer mis-picks, and it saves context every session:
+By default, the MCP server lists a **single tool**, `codegraph_explore`. Measured agent behavior showed that one strong tool steers agents better than a menu of narrower ones: fewer mis-picks, and less context every session.
 
 | Tool | Purpose |
 |------|---------|
@@ -650,9 +737,10 @@ that drive the graph directly: `DatabaseConnection`, `QueryBuilder`,
 - Install from npm (`npm i @colbymchenry/codegraph`) so the matching
   per-platform package — which carries the compiled library and its
   dependencies — is fetched alongside the shim.
-- The API runs on **your** runtime, so it needs **Node 22.5+** for the built-in
+- On Node.js the API needs **Node 22.5+** for the built-in
   `node:sqlite` (Electron qualifies when its bundled Node is 22.5+). The CLI and
   MCP server are unaffected — they run on the self-contained bundled runtime.
+- On Bun the API needs **Bun 1.4.4+** and uses its `node:sqlite` compatibility layer.
 - TypeScript types ship with the package. As with any Node-targeting library,
   keep `@types/node` available and `skipLibCheck: true` (the common default).
 
@@ -660,10 +748,109 @@ that drive the graph directly: `DatabaseConnection`, `QueryBuilder`,
 
 ## Configuration
 
-Next to none — CodeGraph is **zero-config by default**, with nothing to write or
-keep in sync to get started. Language support is automatic from the file
-extension; there's nothing to wire up per language. The one optional file is for
-mapping [custom file extensions](#custom-file-extensions).
+CodeGraph creates an editable `.codegraph/config.yaml` when initializing a
+workspace. Commands that operate on an existing workspace search upward for the
+**first `.codegraph` directory or directory symlink**, stopping **before your
+home directory**. The per-user `~/.codegraph` directory is skipped. Projects
+outside your home directory search up to their filesystem root. A nearer
+workspace without a built index still takes precedence; run `codegraph init`
+at that workspace root to initialize it. If no marker is found, `codegraph
+init` creates `.codegraph` in the current directory. MCP startup and prompt
+hooks also use the upward search; indexed child projects remain available
+through an explicit `projectPath`.
+
+```yaml
+# .codegraph/config.yaml
+# Paths are relative to the folder CONTAINING .codegraph, even if it is a symlink.
+directories:
+  - x/y/z
+  - x/w
+  - a/b/c
+
+exclude:
+  - node_modules
+  - "**/generated/**"
+
+background:
+  enabled: true
+  intervalSeconds: 600
+```
+
+`directories` limits full indexing, incremental sync, and background scans to
+the listed directories. It defaults to `[.]`; an empty list indexes nothing.
+Paths must be relative directory names without `..` or glob patterns. Exclusions
+use gitignore-style patterns and apply even to tracked files. Overlapping
+directories are scanned once. Changing the scope removes excluded files from
+the index on the next sync. A workspace at your home directory must explicitly
+list subdirectories; scanning the entire home still requires `--force`.
+
+`background.intervalSeconds` controls automatic rescans and batches of file
+changes while the MCP server is running. The default is 600 seconds (10 minutes);
+existing explicit intervals are preserved. Fractional seconds are supported.
+Set `enabled: false` or `intervalSeconds: 0` to turn off
+automatic indexing. Explicit `codegraph sync` and `codegraph index` commands run
+immediately regardless of that setting. Configuration edits are reloaded by the
+running watcher; a periodic scan also recovers changes missed by native events.
+Existing platform watch restrictions and `--no-watch` still apply. Disabling
+background work prevents new automatic syncs; an in-flight sync finishes safely.
+
+The legacy `codegraph.json` remains supported for custom extensions and filtering.
+Filtering lists explicitly present in YAML replace the corresponding JSON lists;
+extension mappings merge by extension key, with YAML taking precedence. Omitted
+settings retain the legacy values. Invalid YAML or an invalid scan directory
+stops indexing with a clear error instead of silently expanding the scope.
+`codegraph init /explicit/path` and `codegraph index /explicit/path` continue to
+target that exact path.
+
+### Initialize or add scan roots
+
+```bash
+codegraph init --scan-directory packages/web --scan-directory packages/api
+codegraph init --empty   # Or start with a valid, empty index
+```
+
+From a descendant of an existing workspace, `codegraph init` refuses to run
+unless you pass `--force`, which creates a separate local workspace and index.
+To add the current directory to the parent workspace and index its newly
+covered files instead, run bare `codegraph index`. It won't create a second
+index or override your ignore rules. A path already covered by an allowed
+directory (including `.`) doesn't need to be added. Run `index` at the workspace
+root or pass that root explicitly for a full rebuild.
+
+### Edit the workspace from the CLI
+
+```bash
+codegraph config list --json
+codegraph config directories list
+codegraph config set directories '["packages/web"]'
+codegraph config directories add packages/api
+codegraph config directories remove packages/web
+codegraph config directories clear
+codegraph config add exclude '**/generated/**'
+codegraph config set background.intervalSeconds 120
+codegraph config unset background.intervalSeconds
+```
+
+`directories clear` is equivalent to setting `directories` to `[]` (scan
+nothing). Use `unset directories` to restore the default (`.`). `add` and
+`remove` operate on list entries; use `set` and `unset`
+for scalar or mapping settings. These commands edit configuration without
+running a sync. Run `codegraph sync` to apply ordinary scope edits immediately.
+
+### Register through MCP
+
+Opening an MCP session from a subdirectory selects the same nearest workspace
+without enrolling the directory. To enable explicit enrollment, include
+`register` in the server's `CODEGRAPH_MCP_TOOLS` (for example,
+`explore,register`). Call `codegraph_register` to enroll the current directory
+or an explicit directory within the selected workspace, like running bare CLI
+`index` from a descendant. Keep client approval enabled for this write operation.
+If your client already auto-approves CodeGraph tools with a wildcard, replace it with explicit
+read-tool entries before enabling registration. A daemon started without
+`register` must be restarted with the opt-in before it can accept the call.
+
+Language support is automatic from file extensions. See also
+[custom file extensions](#custom-file-extensions).
 
 What it skips out of the box:
 
@@ -676,7 +863,7 @@ What it skips out of the box:
   and a Java, Kotlin or Scala package named `build` is indexed whole.
 - **Anything in your `.gitignore`** — honored in git repos via git, and in
   non-git projects by reading `.gitignore` directly (root and nested).
-- **Files larger than 4 MB** — generated bundles, minified JS, vendored blobs. `codegraph status` names any source file left out for its size.
+- **Files larger than 4 MiB (4,194,304 bytes)** — generated bundles, minified JS, vendored blobs. `codegraph status` names any source file left out for its size.
 
 To keep something else out, add it to `.gitignore`. To pull a default-excluded
 directory back **in** (say you really do want a vendored dependency indexed),
@@ -778,16 +965,24 @@ Includes built from the including file's own folder, like
 
 ## Telemetry
 
-CodeGraph collects **anonymous usage statistics** — which tools and commands get
-used, which languages get indexed — to guide where language and agent support
-work goes. **Never** any code, paths, file or symbol names, queries, or IP
-addresses; usage is aggregated locally into daily totals before anything is
-sent, and the ingest endpoint is [public code in this repo](telemetry-worker/)
-that enforces the documented field list. The installer asks up front; turn it
-off any time:
+**Telemetry and automatic external requests are disabled by default**, including
+anonymous usage statistics and GitHub update checks. Disabled telemetry creates
+no machine identifier or event queue and sends no requests. A previous automatic
+first-run notice does not count as consent. The installer defaults to declining
+telemetry, optional downloads, and beta signup.
+
+The npm launcher also uses only an installed or cached platform bundle by
+default. If one is missing, it prints setup guidance. Set
+`CODEGRAPH_ALLOW_DOWNLOAD=1` only when you want that launcher to download a bundle;
+`CODEGRAPH_NO_DOWNLOAD=1` always prevents the fallback download.
+
+You can explicitly enable telemetry with `codegraph telemetry on` or
+`CODEGRAPH_TELEMETRY=1`, and separately enable background release checks with
+`CODEGRAPH_UPDATE_CHECK=1`. To force them off:
 
 ```bash
 codegraph telemetry off    # or: CODEGRAPH_TELEMETRY=0, or DO_NOT_TRACK=1
+export CODEGRAPH_NO_UPDATE_CHECK=1
 ```
 
 To turn it off for one MCP server entry only, such as one in a config you
@@ -795,8 +990,11 @@ share, add `--no-telemetry` to its arguments:
 `codegraph serve --mcp --no-telemetry`. That covers the background server it
 starts too.
 
-[`TELEMETRY.md`](TELEMETRY.md) lists every field, with the off-switches and the
-full data-handling story.
+The MCP server uses **stdio and local IPC only** (Unix-domain sockets or Windows
+named pipes). It opens no auxiliary TCP/HTTP port. The optional browser viewer is
+started only by an explicit `codegraph ui` command. An explicit `codegraph upgrade`
+still downloads an update. [`TELEMETRY.md`](TELEMETRY.md) documents opt-in telemetry
+and every field it may send.
 
 ## Verified releases
 
@@ -822,15 +1020,15 @@ carries cryptographic proof of it:
   gh attestation verify codegraph-darwin-arm64.tar.gz -R colbymchenry/codegraph
   ```
 
-- **The bundled Node.js runtime** is checked against the SHA-256 checksums
-  nodejs.org publishes before it goes into a bundle.
+- **The bundled Bun runtime** is checked against its upstream SHA-256 digest
+  before it goes into a bundle.
 
 Releases published before July 2026 predate this pipeline and don't carry
 attestations.
 
 ## Supported Platforms
 
-Every release ships a self-contained build (bundled Node runtime — nothing to
+Every release ships a self-contained build (bundled Bun runtime — nothing to
 compile) for all three desktop OSes, on both Intel/AMD (x64) and ARM (arm64):
 
 | Platform | Architectures | Install |
@@ -966,13 +1164,15 @@ Framework routing is validated the same way, on a canonical app per framework: E
 
 **"CodeGraph not initialized"** — Run `codegraph init` in your project directory first.
 
+**Indexing was interrupted**: Run `codegraph index --resume` to reuse committed file results and recover pending graph work from a compatible interrupted run. It still scans the checkout to verify current files and does not resume at the exact scan position. If the interrupted run is incompatible, use the original compatible engine or start a new build with `codegraph index`.
+
 **Answers still look like the old version after an upgrade** — Re-index each project with `codegraph index`. Most fixes take effect when a file is indexed, so an index an older version built keeps its old links until then. `codegraph status` says when a project's index was built by an older version, and your agent's first answer in that project warns you once.
 
 **CodeGraph won't use a folder as a project** — CodeGraph never treats a system folder such as `/`, `/etc` or `C:\Windows` as a project, nor `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config` or any folder inside them, whichever link, junction or spelling of the path leads there. The MCP server won't make one a session's default project either, so start your agent in the project's own folder.
 
 **Indexing is slow** — Check that `node_modules` and other large directories are excluded. Use `--quiet` to reduce output overhead.
 
-**MCP hits `database is locked`** — current builds shouldn't: CodeGraph bundles its own Node runtime and uses Node's built-in `node:sqlite` in WAL mode, where concurrent reads never block on a writer. If you still see it:
+**MCP hits `database is locked`** — CodeGraph uses SQLite in WAL mode, which lets readers run alongside a writer. If you still see it:
 
 - **You're on an old (pre-0.9) install.** Reinstall to get the bundled runtime — `curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh` (macOS/Linux), `irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex` (Windows), or `npm i -g @colbymchenry/codegraph@latest`.
 - **`codegraph status` shows `Journal:` other than `wal`** — WAL couldn't be enabled on this filesystem (common on network shares and WSL2 `/mnt`), so reads can block on writes. Move the project (with its `.codegraph/` folder) onto a local disk.

@@ -53,7 +53,7 @@ codegraph init
 
 ## Supported platforms
 
-Every release ships a self-contained build (bundled Node runtime — nothing to compile) for all three desktop OSes, on both x64 and arm64:
+Every release ships a self-contained build (bundled Bun runtime, nothing to compile) for all three desktop OSes, on both x64 and arm64:
 
 | Platform | Architectures | Install |
 |---|---|---|
@@ -61,7 +61,7 @@ Every release ships a self-contained build (bundled Node runtime — nothing to 
 | macOS | x64, arm64 | shell installer or npm |
 | Linux | x64, arm64 | shell installer or npm |
 
-As of CodeGraph 1.6.3 the bundled runtime is Node.js 24.22.1, Node's October 2026 security release, which fixes CVE-2026-111497. Every release checks the Node.js it bundles against the checksums nodejs.org publishes.
+The bundle build pins Bun 1.4.5 and verifies each runtime archive against Bun's published SHA-256 checksums before unpacking it. Standalone bundles need no separate runtime installation. The npm launcher runs under Node.js and starts the bundled runtime; embedded SDK callers use their own supported Node.js or Bun runtime, as described in [Embedding requirements](/codegraph/reference/api/#embedding-requirements).
 
 ## Uninstall
 
