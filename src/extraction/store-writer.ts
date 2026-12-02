@@ -79,7 +79,7 @@ export class StoreWriter {
   private outstanding = 0;
   private belowWaiters: Array<{ limit: number; resolve: () => void }> = [];
 
-  constructor(workerScriptPath: string, dbPath: string, fastInit: boolean) {
+  constructor(workerScriptPath: string, dbPath: string, fastInit: boolean, requireRegularFile = false) {
     this.worker = new Worker(workerScriptPath);
     this.started = workerStarted(this.worker);
     let readyResolve!: () => void;
@@ -122,7 +122,7 @@ export class StoreWriter {
       }
     });
 
-    this.worker.postMessage({ type: 'open', dbPath, fastInit });
+    this.worker.postMessage({ type: 'open', dbPath, fastInit, requireRegularFile });
     // The worker holds the event loop open only until close(); don't unref —
     // bundles must never be dropped because main ran out of work.
   }

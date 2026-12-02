@@ -10,7 +10,7 @@
  * active (fresh-DB path only), so there is no cross-connection contention.
  *
  * Protocol (main → worker):
- *   {type:'open', dbPath, fastInit}  → open connection, reply {type:'ready'}
+ *   {type:'open', dbPath, fastInit, requireRegularFile}  → open connection, reply {type:'ready'}
  *   {type:'bundle', bundle}          → apply one file's store bundle
  *   {type:'drain', id}               → reply {type:'drained', id} (in-order ⇒ all prior bundles applied)
  *   {type:'close'}                   → close DB and exit
@@ -26,7 +26,7 @@ import '../compile-cache';
 
 import { parentPort } from 'worker_threads';
 import { QueryBuilder } from '../db/queries';
-import { createDatabase, SqliteDatabase } from '../db/sqlite-adapter';
+import { assertRegularDatabaseFile, createDatabase, SqliteDatabase } from '../db/sqlite-adapter';
 import { finalizeStoreBundle, type KernelStoreBundle, type StoreBundle } from './store-writer';
 import { decodeExtractBuffers } from './kernel/decode';
 import { collectBeforeExit } from '../worker-teardown';
@@ -50,7 +50,7 @@ let bundleCount = 0;
 let kernelBundleCount = 0;
 
 type InMessage =
-  | { type: 'open'; dbPath: string; fastInit: boolean }
+  | { type: 'open'; dbPath: string; fastInit: boolean; requireRegularFile: boolean }
   | { type: 'bundle'; bundle: StoreBundle | KernelStoreBundle }
   | { type: 'drain'; id: number }
   | { type: 'close' };
@@ -77,6 +77,7 @@ port.on('message', (msg: InMessage) => {
   try {
     switch (msg.type) {
       case 'open': {
+        if (msg.requireRegularFile) assertRegularDatabaseFile(msg.dbPath);
         const created = createDatabase(msg.dbPath);
         db = created.db;
         // Mirrors db/index.ts configureConnection, with the same fast-init

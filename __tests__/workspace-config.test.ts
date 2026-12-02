@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -38,6 +38,27 @@ afterEach(() => {
 });
 
 describe('workspace YAML configuration', () => {
+  it('only creates missing workspace defaults on a writable open', async () => {
+    CodeGraph.initSync(root).close();
+    const configFile = getWorkspaceConfigPath(root);
+    const defaults = [configFile, path.join(path.dirname(configFile), '.gitignore')];
+    for (const file of defaults) fs.unlinkSync(file);
+
+    CodeGraph.openSync(root, { readOnly: true }).close();
+    (await CodeGraph.open(root, { readOnly: true })).close();
+    for (const file of defaults) expect(fs.existsSync(file), file).toBe(false);
+
+    CodeGraph.openSync(root).close();
+    for (const file of defaults) expect(fs.existsSync(file), file).toBe(true);
+  });
+
+  it.runIf(process.platform !== 'win32')('rejects a workspace YAML FIFO without opening it for a blocking read', () => {
+    const file = getWorkspaceConfigPath(root);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    execFileSync('mkfifo', [file]);
+    expect(() => loadScanDirectories(root)).toThrow(/expected a regular YAML file/);
+  });
+
   it('keeps defaults when absent and writes an editable template only once', () => {
     expect(loadScanDirectories(root)).toEqual(['.']);
     expect(hasExplicitScanDirectories(root)).toBe(false);
@@ -98,6 +119,28 @@ describe('workspace YAML configuration', () => {
     config(yaml);
     expect(() => loadScanDirectories(root)).toThrow(/Invalid workspace config/);
     expect(() => scanDirectory(root)).toThrow(/Invalid workspace config/);
+  });
+
+  it.each([
+    ['directories: [REDACT_ME', /invalid YAML syntax/i],
+    ['directories: [../REDACT_ME]', /relative directory path/],
+    ['REDACT_ME: true', /unknown setting/],
+    ['background: { REDACT_ME: true }', /unknown background setting/],
+    ['directories: *REDACT_ME', /expanded safely/],
+  ])('does not expose raw YAML in configuration diagnostics (%#)', (yaml, expected) => {
+    config(yaml);
+    expect(() => loadScanDirectories(root)).toThrow(expected);
+    try { loadScanDirectories(root); }
+    catch (error) { expect(String(error)).not.toContain('REDACT_ME'); }
+  });
+
+  it('does not emit YAML conversion warnings containing private mapping keys', () => {
+    config('? [REDACT_ME]\n: true\n');
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    try {
+      expect(() => loadScanDirectories(root)).toThrow(/unknown setting/);
+      expect(warning).not.toHaveBeenCalled();
+    } finally { warning.mockRestore(); }
   });
 
   it('supports zero to disable background work without changing the scan selection', () => {

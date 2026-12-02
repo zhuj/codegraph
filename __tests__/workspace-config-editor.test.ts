@@ -78,6 +78,22 @@ describe('workspace config editor', () => {
     expect(fs.readdirSync(path.dirname(file))).toEqual([path.basename(file)]);
   });
 
+  it('redacts malformed source and invalid patch values without changing the file', () => {
+    const malformed = 'directories: [REDACT_ME';
+    write(malformed);
+    const edit = () => config.editWorkspaceConfig(root, () => ({ directories: [] }));
+    expect(edit).toThrow(/invalid YAML syntax/);
+    try { edit(); } catch (error) { expect(String(error)).not.toContain('REDACT_ME'); }
+    expect(fs.readFileSync(file, 'utf8')).toBe(malformed);
+
+    const original = 'directories: [src]\n';
+    write(original);
+    const invalid = () => config.editWorkspaceConfig(root, () => ({ directories: ['../REDACT_ME'] }));
+    expect(invalid).toThrow(/relative directory path/);
+    try { invalid(); } catch (error) { expect(String(error)).not.toContain('REDACT_ME'); }
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  });
+
   it('retains comments on existing directory entries when appending to their list', () => {
     write('directories:\n  - ./src/ # first-party sources\n');
 

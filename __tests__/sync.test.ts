@@ -322,13 +322,11 @@ describe('Sync Module', () => {
         expect(second.filesModified).toBe(0);
       });
 
-      it('marks a successfully recovered indexing state complete (#1556)', async () => {
+      it('does not certify an interrupted index without extraction input proof', async () => {
         (cg as any).queries.setMetadata('index_state', 'indexing');
-        await cg.sync({ paths: ['src/index.ts'] });
-        expect(cg.getIndexState()).toBe('indexing');
 
-        await cg.sync();
-        expect(cg.getIndexState()).toBe('complete');
+        await expect(cg.sync({ paths: ['src/index.ts'] })).rejects.toThrow(/extraction inputs.*codegraph index/);
+        expect(cg.getIndexState()).toBe('indexing');
       });
     });
   });

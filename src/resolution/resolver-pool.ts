@@ -233,7 +233,8 @@ export class ResolverPool {
     projectRoot: string,
     frameworks?: readonly string[],
     worth?: number,
-    beforeStart?: () => void
+    beforeStart?: () => void,
+    requireRegularFile = false
   ): ResolverPool | null {
     if (process.env.CODEGRAPH_NO_PARALLEL_RESOLVE === '1') return null;
     const workerScript = path.join(__dirname, 'resolver-worker.js');
@@ -261,13 +262,18 @@ export class ResolverPool {
     if (size === null) return null;
     beforeStart?.();
     try {
-      return new ResolverPool(workerScript, dbPath, projectRoot, size, frameworks);
+      return new ResolverPool(workerScript, size, { dbPath, projectRoot, frameworks, requireRegularFile });
     } catch {
       return null;
     }
   }
 
-  private constructor(workerScript: string, dbPath: string, projectRoot: string, size: number, frameworks?: readonly string[]) {
+  private constructor(workerScript: string, size: number, open: {
+    readonly dbPath: string;
+    readonly projectRoot: string;
+    readonly frameworks?: readonly string[];
+    readonly requireRegularFile: boolean;
+  }) {
     for (let i = 0; i < size; i++) {
       const worker = new Worker(workerScript, { resourceLimits: { maxYoungGenerationSizeMb: WORKER_YOUNG_GENERATION_MB } });
       const started = workerStarted(worker);
@@ -330,7 +336,7 @@ export class ResolverPool {
         // (Gone before it said ready, it never will. Once it has, this does nothing.)
         readyReject(this.failed ?? new Error('resolver worker exited before it was ready'));
       });
-      worker.postMessage({ type: 'open', dbPath, projectRoot, frameworks });
+      worker.postMessage({ type: 'open', ...open });
       this.workers.push(pw);
     }
   }

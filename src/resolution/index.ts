@@ -65,7 +65,7 @@ import { folderOf, inferPhpWebRoots, phpWebRootSnapshot, phpWebRootsMoved } from
 import { PHP_DOCUMENT_ROOT } from '../extraction/languages/php';
 import { createYielder, type MaybeYield } from './cooperative-yield';
 import { FlowChange, planParameterFlows } from './parameter-flow';
-import { MAX_SOURCE_FILE_SIZE_BYTES, readSourceText, withoutLongRuns } from '../file-limits';
+import { MAX_SOURCE_FILE_SIZE_BYTES, readRegularFileSync, readSourceText, withoutLongRuns } from '../file-limits';
 
 /** How many names a file outside the node cache is asked for one query at a time, before it is read whole. */
 const NAMED_LOOKUPS_BEFORE_READ = 16;
@@ -2899,6 +2899,8 @@ export class ReferenceResolver {
     // a 22GB WAL on a 4.6GB DB (migration plan §7a.1).
     parallel?: {
       dbPath: string;
+      /** Keep the registration writer's database-leaf policy on worker opens. */
+      requireRegularFile?: boolean;
       /**
        * A full index: the workers may take this resolver's frameworks, detected
        * on this same index, and its reads of files the parse has just read.
@@ -2990,7 +2992,8 @@ export class ReferenceResolver {
         this.projectRoot,
         parallel.shareFrameworks ? this.getDetectedFrameworks() : undefined,
         worth,
-        parallel.beforePool
+        parallel.beforePool,
+        parallel.requireRegularFile
       );
       if (p) {
         const scans = parallel.shareFrameworks ? this.projectScans() : {};
@@ -3712,8 +3715,8 @@ export class ReferenceResolver {
       },
       readFile: (filePath: string) => {
         try {
-          const abs = path.join(this.projectRoot, filePath);
-          return fs.statSync(abs).isFile() ? fs.readFileSync(abs, 'utf-8') : null;
+          const abs = lexicalPathWithinRoot(this.projectRoot, filePath);
+          return abs !== null ? readRegularFileSync(abs, 'utf-8') : null;
         } catch {
           return null;
         }

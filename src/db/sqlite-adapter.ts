@@ -5,11 +5,12 @@
  * through a small better-sqlite3-shaped interface so the rest of the codebase
  * is storage-agnostic.
  *
- * CodeGraph ships with a bundled Node runtime, so `node:sqlite` (real SQLite,
- * with WAL + FTS5) is always available — there is no native build step and no
- * wasm fallback. When run from source instead, it requires Node >= 22.5.
+ * The bundled Bun runtime provides the `node:sqlite` API. When run from
+ * source on Node, the built-in module needs Node >= 22.5. Both use real
+ * SQLite with WAL and FTS5; there is no native build step or Wasm fallback.
  */
 
+import { lstatSync } from 'node:fs';
 import { loadNodeSqlite } from './node-sqlite';
 import { toDatabaseOpenError } from './open-error';
 import { toWslSharedIndexError } from './wsl-shared-index';
@@ -227,5 +228,13 @@ export function createDatabase(dbPath: string, opts?: { readOnly?: boolean }): {
     // A runtime without node:sqlite says so (NodeSqliteUnavailableError);
     // anything SQLite itself reported names its code and the path.
     throw toDatabaseOpenError(error, dbPath);
+  }
+}
+
+/** Registration permits a linked storage directory, not a linked database file. */
+export function assertRegularDatabaseFile(dbPath: string, allowMissing = false): void {
+  const stat = lstatSync(dbPath, { throwIfNoEntry: false });
+  if (stat ? !stat.isFile() : !allowMissing) {
+    throw new Error('Expected a regular database file for workspace registration.');
   }
 }

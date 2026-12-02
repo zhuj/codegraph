@@ -3,8 +3,9 @@ import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CodeGraph, FileLock, LockUnavailableError } from '../src';
+import { CodeGraph, DatabaseConnection, FileLock, LockUnavailableError } from '../src';
 import { scanDirectoryAsync } from '../src/extraction';
+import { Mutex } from '../src/utils';
 import { registerWorkspace as register } from '../src/workspace-registration';
 import { loadScanDirectories } from '../src/workspace-config';
 
@@ -302,6 +303,92 @@ describe('workspace registration', () => {
       await expect(register(path.join(root, deep))).rejects.toThrow(/lock/i);
       expect(loadScanDirectories(root)).toEqual([]);
     } finally { lock.release(); }
+  });
+
+  it.each(['fresh root', 'config-only parent', 'existing parent'])('opens the bound database through a stable storage link (%s)', async (mode) => {
+    const data = path.join(temp, 'workspace-data');
+    fs.mkdirSync(data);
+    fs.symlinkSync(data, path.join(root, '.codegraph'), 'junction');
+    const existing = mode === 'existing parent';
+    const selected = mode === 'fresh root' ? 'src' : deep;
+    config(mode === 'fresh root' ? 'directories: [src]\n' : 'directories: []\n');
+    if (existing) await index();
+    write(`${selected}/sample.ts`, 'export function sample() {}\n');
+    const databasePath = path.join(fs.realpathSync.native(data), 'codegraph.db');
+    const initialize = vi.spyOn(DatabaseConnection, 'initialize');
+    const open = vi.spyOn(DatabaseConnection, 'open');
+    const replaced = existing ? vi.spyOn(DatabaseConnection.prototype, 'isReplacedOnDisk').mockReturnValueOnce(true) : undefined;
+    try {
+      await expect(register(mode === 'fresh root' ? root : path.join(root, selected)))
+        .resolves.toMatchObject({ workspaceRoot: root, filesAdded: 1 });
+      expect.soft(initialize.mock.calls.map(([file]) => file)).toEqual(existing ? [] : [databasePath]);
+      // The existing graph opens once initially and once to heal a reported replacement.
+      expect(open.mock.calls.map(([file]) => file)).toEqual(existing ? [databasePath, databasePath] : []);
+    } finally {
+      replaced?.mockRestore();
+      open.mockRestore();
+      initialize.mockRestore();
+    }
+  });
+
+  it.runIf(process.platform !== 'win32')('refuses a symlinked database leaf before opening a registration writer', async () => {
+    const data = path.join(temp, 'workspace-data');
+    const outside = path.join(temp, 'other.db');
+    fs.mkdirSync(data);
+    fs.symlinkSync(data, path.join(root, '.codegraph'), 'dir');
+    fs.writeFileSync(outside, '');
+    fs.symlinkSync(outside, path.join(data, 'codegraph.db'), 'file');
+    config('directories: []\n');
+
+    const initialize = vi.spyOn(DatabaseConnection, 'initialize').mockImplementation(() => {
+      throw new Error('Unexpected database initialization');
+    });
+    const open = vi.spyOn(DatabaseConnection, 'open');
+    try {
+      await expect.soft(register(root)).rejects.toThrow(/regular database file/);
+      expect.soft(initialize).not.toHaveBeenCalled();
+      expect.soft(open).not.toHaveBeenCalled();
+      expect(fs.readFileSync(outside, 'utf8')).toBe('');
+    } finally {
+      open.mockRestore();
+      initialize.mockRestore();
+    }
+  });
+
+  it.runIf(process.platform !== 'win32')('refuses to edit either config when workspace storage changes before sync acquires the mutex', async () => {
+    const marker = path.join(root, '.codegraph');
+    const originalData = path.join(temp, 'original-data');
+    fs.mkdirSync(originalData);
+    fs.symlinkSync(originalData, marker, 'dir');
+    const originalConfig = 'directories: []\n';
+    config(originalConfig);
+    CodeGraph.initSync(root).close();
+    write(target, 'export function newTarget() {}\n');
+
+    const otherRoot = path.join(temp, 'other');
+    const otherData = path.join(otherRoot, '.codegraph');
+    const otherConfig = 'directories: [] # other workspace\n';
+    fs.mkdirSync(otherRoot);
+    const other = CodeGraph.initSync(otherRoot);
+    try { expect((await other.indexAll()).success).toBe(true); }
+    finally { other.close(); }
+    fs.writeFileSync(path.join(otherData, 'config.yaml'), otherConfig);
+
+    const acquire = Mutex.prototype.acquire;
+    const duringWait = vi.spyOn(Mutex.prototype, 'acquire').mockImplementationOnce(async function (this: Mutex) {
+      const release = await acquire.call(this);
+      fs.unlinkSync(marker);
+      fs.symlinkSync(otherData, marker, 'dir');
+      return release;
+    });
+    try {
+      await expect.soft(register(path.join(root, deep))).rejects.toThrow(/workspace changed during registration/);
+      expect.soft(fs.readFileSync(path.join(originalData, 'config.yaml'), 'utf8')).toBe(originalConfig);
+      expect.soft(fs.readFileSync(path.join(otherData, 'config.yaml'), 'utf8')).toBe(otherConfig);
+      expect(fs.existsSync(path.join(originalData, 'codegraph.lock'))).toBe(false);
+    } finally {
+      duringWait.mockRestore();
+    }
   });
 
   it('does not replace the existing database when the SDK rebuild encounters an active writer', async () => {

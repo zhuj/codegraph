@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import CodeGraph from '../src/index';
@@ -8,6 +9,11 @@ import * as activity from '../src/progress-activity';
 import * as commentMask from '../src/resolution/strip-comments';
 import * as parser from '../src/extraction/tree-sitter';
 import { MAX_SOURCE_FILE_SIZE_BYTES } from '../src/file-limits';
+
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  return { ...actual, open: vi.fn(actual.open) };
+});
 
 describe('in-place indexAll', () => {
   let root: string;
@@ -29,6 +35,7 @@ describe('in-place indexAll', () => {
   });
 
   afterEach(() => {
+    vi.mocked(fsp.open).mockReset();
     vi.restoreAllMocks();
     graph.close();
     fs.rmSync(root, { recursive: true, force: true });
@@ -103,6 +110,35 @@ describe('in-place indexAll', () => {
     if (!reached) throw new Error('Missing target');
     expect(graph.getCallers(reached.id).map(({ node }) => node.name)).toContain('caller');
     checkFts();
+  });
+
+  it('does not certify an existing graph when a discovered file cannot be opened', async () => {
+    write('target.ts', 'export function reached() {}\n');
+    write('caller.ts', "import { reached } from './target';\nexport function caller() { reached(); }\n");
+    write('changed.ts', 'export function beforeEdit() {}\n');
+    expect((await graph.indexAll()).success).toBe(true);
+    const target = graph.getFile('target.ts');
+    const reached = graph.getNodesInFile('target.ts').find(({ name }) => name === 'reached');
+    if (!reached) throw new Error('Missing target');
+    const before = graph.getCallers(reached.id);
+    expect(before.map(({ node }) => node.name)).toContain('caller');
+    write('target.ts', 'export function unreadReplacement() {}\n');
+    write('changed.ts', 'export function afterEdit() {}\n');
+
+    const realOpen = (await vi.importActual<typeof fsp>('fs/promises')).open;
+    vi.mocked(fsp.open).mockImplementation((file, ...args) => file === path.join(root, 'target.ts')
+      ? Promise.reject(Object.assign(new Error('fixture open failure'), { code: 'EIO' }))
+      : realOpen(file, ...args));
+    const result = await graph.indexAll();
+
+    expect.soft(result).toMatchObject({
+      success: false,
+      errors: expect.arrayContaining([expect.objectContaining({ code: 'read_error', filePath: 'target.ts' })]),
+    });
+    expect.soft(graph.getIndexState()).toBe('failed');
+    expect(graph.getFile('target.ts')).toEqual(target);
+    expect(graph.getCallers(reached.id)).toEqual(before);
+    expect(graph.getNodesInFile('changed.ts').map(({ name }) => name)).toContain('afterEdit');
   });
 
   it('reuses registry text across compatible reindexes without reusing resolved edges', async () => {
@@ -266,6 +302,8 @@ describe('in-place indexAll', () => {
     graph['queries'].setMetadata(key, `${graph['queries'].getMetadata(key)}:${Date.now()}`);
     graph.close();
     graph = CodeGraph.openSync(root);
+    expect(graph['db'].getDb().prepare("SELECT name FROM sqlite_master WHERE name = 'idx_files_python_path'").get())
+      .toEqual({ name: 'idx_files_python_path' });
 
     expect((await graph.indexAll()).success).toBe(true);
     expect(graph.getNodesInFile('entry.ts').map((node) => node.name)).toContain('currentExtraction');

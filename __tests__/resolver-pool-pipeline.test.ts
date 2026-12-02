@@ -7,9 +7,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'child_process';
+import { once } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { Worker } from 'worker_threads';
 import { CodeGraph } from '../src';
 import { DatabaseConnection } from '../src/db';
 import { QueryBuilder } from '../src/db/queries';
@@ -88,6 +90,88 @@ describe('the resolver pool', () => {
     expect(alone.graph.length).toBeGreaterThan(1000);
     expect(pooled.graph === alone.graph).toBe(true);
   }, 120_000);
+});
+
+describe('registration resolver database policy', () => {
+  let base: string;
+  let root: string;
+  let dbPath: string;
+
+  beforeEach(() => {
+    base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cg-resolver-registration-')));
+    root = path.join(base, 'workspace');
+    dbPath = path.join(base, 'test.db');
+    fs.mkdirSync(root);
+    DatabaseConnection.initialize(dbPath).close();
+    vi.stubEnv('CODEGRAPH_NO_PARALLEL_RESOLVE', '0');
+    vi.stubEnv('CODEGRAPH_PARALLEL_RESOLVE_MIN', '0');
+    vi.stubEnv('CODEGRAPH_RESOLVE_WORKERS', '1');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  it.runIf(process.platform !== 'win32')('applies the regular-file policy only to opted-in resolver pools', async () => {
+    const { ResolverPool } = require('../dist/resolution/resolver-pool') as typeof import('../src/resolution/resolver-pool');
+    const alias = path.join(root, 'linked.db');
+    fs.symlinkSync(dbPath, alias, 'file');
+    const ordinary = ResolverPool.tryCreate(alias, root, []);
+    if (!ordinary) throw new Error('Expected the compiled resolver pool');
+    try { await ordinary.ready(); } finally { await ordinary.destroy(); }
+
+    const guarded = ResolverPool.tryCreate(alias, root, [], undefined, undefined, true);
+    if (!guarded) throw new Error('Expected the compiled resolver pool');
+    try {
+      await expect(guarded.ready()).rejects.toThrow(/regular database file/);
+    } finally { await guarded.destroy(); }
+  });
+
+  it('rechecks the regular-file policy on worker recycle', async () => {
+    // Let the real worker open an unchanged DB. On the second check, ask the
+    // real guard to inspect a stable nonregular fixture instead of changing any path.
+    const worker = new Worker(`
+      const { workerData } = require('worker_threads');
+      const adapter = require(workerData.adapter);
+      const check = adapter.assertRegularDatabaseFile;
+      let checks = 0;
+      adapter.assertRegularDatabaseFile = file => check(++checks === 2 ? workerData.directory : file);
+      require(workerData.script);
+    `, { eval: true, workerData: {
+      adapter: path.join(repo, 'dist/db/sqlite-adapter.js'),
+      script: path.join(repo, 'dist/resolution/resolver-worker.js'),
+      directory: root,
+    } });
+    try {
+      const ready = once(worker, 'message');
+      worker.postMessage({ type: 'open', dbPath, projectRoot: root, frameworks: [], requireRegularFile: true });
+      expect(await ready).toEqual([{ type: 'ready' }]);
+
+      const result = once(worker, 'message');
+      worker.postMessage({ type: 'recycle', id: 1 });
+      expect((await result)[0]).toMatchObject({ type: 'error', id: 1, message: expect.stringMatching(/regular database file/) });
+    } finally {
+      const done = once(worker, 'exit');
+      worker.postMessage({ type: 'close' });
+      await done;
+    }
+  });
+
+  it('starts the guarded resolver pool for a regular root registration database', async () => {
+    const { ResolverPool } = require('../dist/resolution/resolver-pool') as typeof import('../src/resolution/resolver-pool');
+    const { registerWorkspace } = require('../dist/workspace-registration') as typeof import('../src/workspace-registration');
+    const start = vi.spyOn(ResolverPool, 'tryCreate');
+    const ready = vi.spyOn(ResolverPool.prototype, 'ready');
+    fs.writeFileSync(path.join(root, 'index.ts'), 'function callee() {}\nexport function caller() { callee(); }\n');
+
+    await expect(registerWorkspace(root)).resolves.toMatchObject({ workspaceRoot: root, filesAdded: 1 });
+
+    expect(start.mock.calls.map(args => args[5])).toEqual([true]);
+    expect(ready).toHaveBeenCalled();
+    await expect(ready.mock.results[0]?.value).resolves.toBeUndefined();
+  });
 });
 
 describe('the batch loop over a pool', () => {
