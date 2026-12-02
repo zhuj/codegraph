@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { CodeGraph, DatabaseConnection, FileLock, LockUnavailableError } from '../src';
-import { scanDirectoryAsync } from '../src/extraction';
+import { scanDirectoryAsync, type IndexProgress } from '../src/extraction';
 import { Mutex } from '../src/utils';
 import { registerWorkspace as register } from '../src/workspace-registration';
 import { loadScanDirectories } from '../src/workspace-config';
@@ -156,9 +156,10 @@ describe('workspace registration', () => {
     expect(implementations()).toEqual([]);
 
     const stages: string[] = [];
-    await register(path.join(root, deep), { onProgress: ({ phase, detail }) => {
-      if (detail) stages.push(detail);
-      if (phase === 'publishing-links') stages.push(phase);
+    const publication: IndexProgress[] = [];
+    await register(path.join(root, deep), { onProgress: (progress) => {
+      if (progress.phase === 'linking' && progress.detail) stages.push(progress.detail);
+      if (progress.phase === 'publishing-links') publication.push(progress);
     } });
 
     const linked = implementations();
@@ -168,8 +169,12 @@ describe('workspace registration', () => {
       'Linking cross-file Go methods',
       'Matching Go interface implementations',
       'Linking interface dispatch',
-      'publishing-links',
     ]);
+    expect(publication[0]).toEqual({ phase: 'publishing-links', current: 0, total: 0 });
+    expect(publication.some(({ total }) => total > 0)).toBe(true);
+    expect(publication.some(({ current, total }) => total > 0 && current === total)).toBe(true);
+    expect(publication.find(({ detail }) => detail === 'Committing changes')).toMatchObject({ current: 0, total: 0, completed: false });
+    expect(publication.at(-1)).toMatchObject({ detail: 'Complete', completed: true });
 
     const rebuilt = await CodeGraph.recreate(root);
     try { expect((await rebuilt.indexAll()).success).toBe(true); }

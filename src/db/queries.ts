@@ -51,6 +51,8 @@ function isLowValueFile(filePath: string, generated?: ReadonlySet<string>): bool
 
 const SQLITE_PARAM_CHUNK_SIZE = 500;
 
+const EDGE_COLUMNS = 'source, target, kind, metadata, line, col, provenance';
+
 /** The outgoing edges past which a walk reads only those to the kinds it keeps (getOutgoingEdgesToKinds). */
 const WIDE_NODE_EDGES = 256;
 /** Sorts after every id: the last character there is, twice. */
@@ -461,6 +463,111 @@ function rowToEdge(row: EdgeRow): Edge {
     column: row.col ?? undefined,
     provenance: row.provenance as Edge['provenance'],
   };
+}
+
+/** Reject impossible JSON prefixes without throwing for ordinary malformed metadata. */
+function parseBatchEdgeMetadata(text: string | null): Edge['metadata'] {
+  if (!text) return undefined;
+  // SQLite's TEXT affinity still permits BLOB storage. Preserve the old
+  // parser's coercion/fallback behavior for unexpected runtime value types.
+  if (typeof text !== 'string') return safeJsonParse(text, undefined);
+  let index = 0;
+  let first = text.charCodeAt(index);
+  // JSON permits only these four whitespace characters before a value.
+  while (first === 32 || first === 9 || first === 10 || first === 13) {
+    first = text.charCodeAt(++index);
+  }
+  if (first === 123 || first === 91 || first === 34 || first === 45
+      || first === 116 || first === 102 || first === 110 || (first >= 48 && first <= 57)) {
+    return safeJsonParse(text, undefined);
+  }
+  return undefined;
+}
+
+/** Native comparison agrees with UTF-8 BINARY order when no surrogate pair occurs. */
+function compareEdgeText(a: string, b: string): number {
+  return a === b ? 0 : a < b ? -1 : 1;
+}
+
+/** Supplementary Unicode needs code-point order, not UTF-16 code-unit order. */
+function compareUnicodeEdgeText(a: string, b: string): number {
+  if (a === b) return 0;
+  const length = Math.min(a.length, b.length);
+  for (let index = 0; index < length; index++) {
+    if (a.charCodeAt(index) !== b.charCodeAt(index)) {
+      return a.codePointAt(index)! - b.codePointAt(index)!;
+    }
+  }
+  return a.length - b.length;
+}
+
+function compareEdgeSites(a: Edge, b: Edge): number {
+  // Ownership is independent of provenance (Go containment is structural).
+  // Keep base evidence first when a consumer selects only one edge per pair.
+  return Number(a.metadata?.synthesizedBy != null) - Number(b.metadata?.synthesizedBy != null)
+    || (a.line === b.line ? 0 : (a.line ?? -Infinity) - (b.line ?? -Infinity))
+    || (a.column === b.column ? 0 : (a.column ?? -Infinity) - (b.column ?? -Infinity));
+}
+
+function compareOutgoingBatchEdges(a: Edge, b: Edge): number {
+  return compareEdgeText(a.source, b.source) || compareEdgeText(a.kind, b.kind)
+    || compareEdgeText(a.target, b.target) || compareEdgeSites(a, b);
+}
+
+function compareIncomingBatchEdges(a: Edge, b: Edge): number {
+  return compareEdgeText(a.target, b.target) || compareEdgeText(a.kind, b.kind)
+    || compareEdgeText(a.source, b.source) || compareEdgeSites(a, b);
+}
+
+function compareOutgoingUnicodeBatchEdges(a: Edge, b: Edge): number {
+  return compareUnicodeEdgeText(a.source, b.source) || compareEdgeText(a.kind, b.kind)
+    || compareUnicodeEdgeText(a.target, b.target) || compareEdgeSites(a, b);
+}
+
+function compareIncomingUnicodeBatchEdges(a: Edge, b: Edge): number {
+  return compareUnicodeEdgeText(a.target, b.target) || compareEdgeText(a.kind, b.kind)
+    || compareUnicodeEdgeText(a.source, b.source) || compareEdgeSites(a, b);
+}
+
+const HIGH_SURROGATE = /[\uD800-\uDBFF]/;
+
+/**
+ * Decode projected array rows without changing the indexed predicates. Readers
+ * that make first-edge or capped choices opt into in-place canonical ordering;
+ * set/count consumers keep the existing unordered batch contract. SQL ORDER BY
+ * changed the filtered-edge access plan and parsed ownership JSON a second time.
+ */
+function readBatchEdges(db: SqliteDatabase, sql: string, params: string[], ordered: boolean, incoming = false): Edge[] {
+  const statement = db.prepare(sql);
+  let edges: Edge[];
+  if (statement.rowsAsArrays()) {
+    type Row = [string, string, EdgeKind, string | null, number | null, number | null, Edge['provenance']];
+    edges = (statement.all(...params) as Row[]).map(([source, target, kind, metadata, line, column, provenance]) => ({
+      source, target, kind,
+      metadata: parseBatchEdgeMetadata(metadata),
+      line: line ?? undefined,
+      column: column ?? undefined,
+      provenance,
+    }));
+  } else {
+    // Older supported Node versions expose only object rows.
+    edges = (statement.all(...params) as EdgeRow[]).map(row => ({
+      source: row.source,
+      target: row.target,
+      kind: row.kind as EdgeKind,
+      metadata: parseBatchEdgeMetadata(row.metadata),
+      line: row.line ?? undefined,
+      column: row.col ?? undefined,
+      provenance: row.provenance as Edge['provenance'],
+    }));
+  }
+  if (!ordered || edges.length < 2) return edges;
+  // Ordinary hash IDs share long prefixes. Scan once for the rare UTF-16 case
+  // instead of walking those prefixes in JS at every comparison (costly on Bun).
+  const unicode = edges.some(edge => HIGH_SURROGATE.test(edge.source) || HIGH_SURROGATE.test(edge.target));
+  return edges.sort(unicode
+    ? incoming ? compareIncomingUnicodeBatchEdges : compareOutgoingUnicodeBatchEdges
+    : incoming ? compareIncomingBatchEdges : compareOutgoingBatchEdges);
 }
 
 /** Internal storage record; ordinary FileRecord consumers do not see the proof. */
@@ -3265,22 +3372,23 @@ export class QueryBuilder {
    * The batch form of {@link getOutgoingEdges}. Building a nested outline needs
    * the `contains` edges of every container in a file at once; doing that one
    * source at a time is a query per symbol on files that have hundreds.
+   * Unordered by default; `ordered` stabilizes each SQL chunk by source, kind,
+   * target, base evidence before synthesis, then line and column.
    */
-  getOutgoingEdgesFrom(sourceIds: readonly string[], kinds?: EdgeKind[]): Edge[] {
+  getOutgoingEdgesFrom(sourceIds: readonly string[], kinds?: EdgeKind[], options?: { ordered?: boolean }): Edge[] {
     if (sourceIds.length === 0) return [];
     const unique = [...new Set(sourceIds)];
     const out: Edge[] = [];
     for (let i = 0; i < unique.length; i += SQLITE_PARAM_CHUNK_SIZE) {
       const chunk = unique.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
       const placeholders = chunk.map(() => '?').join(',');
-      let sql = `SELECT * FROM edges WHERE source IN (${placeholders})`;
+      let sql = `SELECT ${EDGE_COLUMNS} FROM edges WHERE source IN (${placeholders})`;
       const params: string[] = [...chunk];
       if (kinds && kinds.length > 0) {
         sql += ` AND kind IN (${kinds.map(() => '?').join(',')})`;
         params.push(...kinds);
       }
-      const rows = this.db.prepare(sql).all(...params) as EdgeRow[];
-      for (const row of rows) out.push(rowToEdge(row));
+      for (const edge of readBatchEdges(this.db, sql, params, options?.ordered === true)) out.push(edge);
     }
     return out;
   }
@@ -3319,22 +3427,23 @@ export class QueryBuilder {
    * Incoming edges for MANY target nodes in one query — the mirror of
    * {@link getOutgoingEdgesFrom}. Needed wherever a whole file's inbound edges
    * are wanted at once ("which files import anything in this one?").
+   * `ordered` uses target, kind, source, base evidence before synthesis, then
+   * line and column within each SQL chunk; the default remains unordered.
    */
-  getIncomingEdgesTo(targetIds: readonly string[], kinds?: EdgeKind[]): Edge[] {
+  getIncomingEdgesTo(targetIds: readonly string[], kinds?: EdgeKind[], options?: { ordered?: boolean }): Edge[] {
     if (targetIds.length === 0) return [];
     const unique = [...new Set(targetIds)];
     const out: Edge[] = [];
     for (let i = 0; i < unique.length; i += SQLITE_PARAM_CHUNK_SIZE) {
       const chunk = unique.slice(i, i + SQLITE_PARAM_CHUNK_SIZE);
       const placeholders = chunk.map(() => '?').join(',');
-      let sql = `SELECT * FROM edges WHERE target IN (${placeholders})`;
+      let sql = `SELECT ${EDGE_COLUMNS} FROM edges WHERE target IN (${placeholders})`;
       const params: string[] = [...chunk];
       if (kinds && kinds.length > 0) {
         sql += ` AND kind IN (${kinds.map(() => '?').join(',')})`;
         params.push(...kinds);
       }
-      const rows = this.db.prepare(sql).all(...params) as EdgeRow[];
-      for (const row of rows) out.push(rowToEdge(row));
+      for (const edge of readBatchEdges(this.db, sql, params, options?.ordered === true, true)) out.push(edge);
     }
     return out;
   }
@@ -4150,7 +4259,7 @@ export class QueryBuilder {
     if (nodeIds.length === 0) return [];
 
     const idsJson = JSON.stringify(nodeIds);
-    let sql = `SELECT * FROM edges WHERE source IN (SELECT value FROM json_each(?)) AND target IN (SELECT value FROM json_each(?))`;
+    let sql = `SELECT ${EDGE_COLUMNS} FROM edges WHERE source IN (SELECT value FROM json_each(?)) AND target IN (SELECT value FROM json_each(?))`;
     const params: string[] = [idsJson, idsJson];
 
     if (kinds && kinds.length > 0) {
@@ -4158,8 +4267,7 @@ export class QueryBuilder {
       params.push(...kinds);
     }
 
-    const rows = this.db.prepare(sql).all(...params) as EdgeRow[];
-    return rows.map(rowToEdge);
+    return readBatchEdges(this.db, sql, params, true);
   }
 
   /**

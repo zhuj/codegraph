@@ -316,6 +316,9 @@ function createVerboseProgress(): (progress: IndexProgress) => void {
       console.log(`[${elapsed}s] Phase: ${progress.phase}`);
     }
     if (progress.detail && progress.detail !== lastDetail) {
+      // Publication has separate measured row stages. A completed stage must
+      // not suppress the next stage's lower percentages.
+      if (progress.phase === 'publishing-links') lastPct = -5;
       console.log(`[${elapsed}s]   ${progress.detail}`);
     }
     lastDetail = progress.detail;

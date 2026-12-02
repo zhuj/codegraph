@@ -1,0 +1,3250 @@
+{
+  "formatVersion": 1,
+  "title": "Synthesis publication: bounded differential publication and read compatibility evidence",
+  "date": "2026-12-02",
+  "platformScope": "Linux",
+  "evidenceStatus": {
+    "publication": "complete",
+    "readComparisons": "complete",
+    "bunOrderedAndBlobSmoke": "complete",
+    "focusedTestsAndBuild": "complete",
+    "fullRegressionGate": "passed"
+  },
+  "provenance": {
+    "baseline": {
+      "ref": "654a4a0f757b40b504aebca94904471b8dd7d7bc",
+      "queriesSourcePath": "src/db/queries.ts",
+      "queriesSourceSha256": "c5e3418a82fa16201b4ff7a2910fe3f90cdbbc81510fc14cfbc2b90e5338cb95",
+      "queriesCompiledPath": "dist/db/queries.js",
+      "queriesCompiledSha256": "f592280e57820dd99a356ea3d6dd373eea64cfef930b5acea75d9c78e5ea758e",
+      "preparation": {
+        "method": "TypeScript.transpileModule of exact git-show source; unchanged compiled runtime dependencies linked into a temporary baseline build. This was a single-module transpilation, not a full historical build.",
+        "typeScriptVersion": "5.9.3",
+        "compilerOptions": {
+          "target": "ES2022",
+          "module": "CommonJS",
+          "removeComments": true,
+          "esModuleInterop": true,
+          "alwaysStrict": true,
+          "sourceMap": false
+        }
+      },
+      "directRuntimeDependencies": [
+        {
+          "sourcePath": "src/progress-activity.ts",
+          "sourceSha256": "07025ce6cd0deccbf9483fa55de75d204d518301ff3e281183b9f8d46459e58c",
+          "compiledPath": "dist/progress-activity.js",
+          "compiledSha256": "9ef0b8ae1ad688d5b008ad24bd7f5e0296c74dc020a2d6ded202cfd7b536b5ae",
+          "unchangedFromRef": true
+        },
+        {
+          "sourcePath": "src/types.ts",
+          "sourceSha256": "8afc56116b21831abf9a37d5ecb15e1c6d9abb3033e06563865f84d8ceeeff09",
+          "compiledPath": "dist/types.js",
+          "compiledSha256": "8c3fd56ba0de85a01396dbb61f91751c2c50702ae7ebbdc75c4463f8ac5f0f29",
+          "unchangedFromRef": true
+        },
+        {
+          "sourcePath": "src/utils.ts",
+          "sourceSha256": "b4a0ae38051ffc9ef4db9e894b92eae80034114ef96b0459d45e273bcc03cce2",
+          "compiledPath": "dist/utils.js",
+          "compiledSha256": "e8d64a906018739dbe3addc52aba73157382b5e75eed8813c0298be2805d633d",
+          "unchangedFromRef": true
+        },
+        {
+          "sourcePath": "src/search/query-utils.ts",
+          "sourceSha256": "329505a37e0beac19c15298e17f1f6397d97613b8cf691e129819accf5ce7df7",
+          "compiledPath": "dist/search/query-utils.js",
+          "compiledSha256": "f14e5be029dbd89af12e777735f460b3c813948a7c2acb982a505f567ce251a4",
+          "unchangedFromRef": true
+        },
+        {
+          "sourcePath": "src/search/query-parser.ts",
+          "sourceSha256": "77fc631789116d37f0b64ccac63083d467fe10a232c702d08bcf12b147dd568e",
+          "compiledPath": "dist/search/query-parser.js",
+          "compiledSha256": "8a224f1d7e3e84dea6f4b693db553b510276e46630a444a531c11ea653e36ecd",
+          "unchangedFromRef": true
+        },
+        {
+          "sourcePath": "src/extraction/generated-detection.ts",
+          "sourceSha256": "5a4a4ba90920b184944f7a87ae0c0af67a41ca19497655be4a84e3e9631de52a",
+          "compiledPath": "dist/extraction/generated-detection.js",
+          "compiledSha256": "deafc8fac0ce28b2d58bf872eb892d9f3fdf06c4098f04dec2232c72b47ba592",
+          "unchangedFromRef": true
+        },
+        {
+          "sourcePath": "src/search/identifier-segments.ts",
+          "sourceSha256": "0ed5d2e0054836884e1a805aff0f83459a3c902bc25b9a7c29b4bac6f2285557",
+          "compiledPath": "dist/search/identifier-segments.js",
+          "compiledSha256": "bacf590ddec2eae81c6cbfbe5315b2e41745acc5cfd325d58fd58a8c665d4d86",
+          "unchangedFromRef": true
+        },
+        {
+          "sourcePath": "src/db/reference-tail.ts",
+          "sourceSha256": "86276f8acb75e0f94ddd65d8b408862938653e97b24e47b7f64f6783f7edd342",
+          "compiledPath": "dist/db/reference-tail.js",
+          "compiledSha256": "a2522ae7866605879fdc08456adf278d9fb43a54aa6698d23bca2970f71197f3",
+          "unchangedFromRef": true
+        },
+        {
+          "sourcePath": "src/resolution/object-members.ts",
+          "sourceSha256": "d86a68a228e1985bb3b498ef891f72d3f948c211f4446cb9299c8c760beafa6d",
+          "compiledPath": "dist/resolution/object-members.js",
+          "compiledSha256": "798c4a2d6f1ce10c45a90fe25ad47c13a0392930183c9c153fd23e6961433c19",
+          "unchangedFromRef": true
+        },
+        {
+          "sourcePath": "src/search/object-member-names.ts",
+          "sourceSha256": "9b1283b4594a6023d6de436ca6bd45752dd8718c9128e62a739ee6aec8369ef2",
+          "compiledPath": "dist/search/object-member-names.js",
+          "compiledSha256": "125f9ac71491bfaecc0537bc8fd22cce8e6993215bcd4e3d802d4b1b48588b8e",
+          "unchangedFromRef": true
+        },
+        {
+          "sourcePath": "src/db/parameter-flow-queries.ts",
+          "sourceSha256": "df86acd7d0b5b39baec6b75b68ba3573b124424a41e26d00a3b6d0b8ccf9d382",
+          "compiledPath": "dist/db/parameter-flow-queries.js",
+          "compiledSha256": "77d23fa03849ba8d4a9ef1c5968287071afd13d32484c9b07566d06cb65e3735",
+          "unchangedFromRef": true
+        },
+        {
+          "sourcePath": "src/db/name-substring-index.ts",
+          "sourceSha256": "65f5ceaac2926b8201646e6fb192d9e77a9214f0b14ab3abb71a19d020df6a91",
+          "compiledPath": "dist/db/name-substring-index.js",
+          "compiledSha256": "0034d9b6ac37f07b4d94c8132636d6fdb66ff5f294c15e602da140af0d11a7a0",
+          "unchangedFromRef": true
+        }
+      ],
+      "sharedSqliteAdapter": {
+        "sourcePath": "src/db/sqlite-adapter.ts",
+        "sourceSha256": "894d1951196d42dd5e6aa1bbfb9c76f4bab81823b35c9c95b00031d879cccd66",
+        "compiledPath": "dist/db/sqlite-adapter.js",
+        "compiledSha256": "407c21be942dd12ab43f8a0715e508bac84fa66fdec9f692a086735caa8dc35f",
+        "sourceMatchesBaselineRef": true
+      },
+      "historicalPublisherSmoke": {
+        "sourcePath": "src/db/synthesis-stage.ts",
+        "sourceSha256": "5b32e462027ab80e15814a8eb2c24e9b65a705d7bcf1b93bedabe92a494cd733",
+        "preparation": "The exact historical source was transpiled with the same compiler options. Its progress-activity, sqlite-adapter and cooperative-yield dependency sources were compared byte-for-byte with the baseline ref."
+      }
+    },
+    "finalBuiltArtifacts": {
+      "publisher": {
+        "path": "dist/db/synthesis-stage.js",
+        "sha256": "fa4ce2c28461a15f00273869943a40f7924176d5fe96d7a5d6b60428ac7813cf"
+      },
+      "queries": {
+        "path": "dist/db/queries.js",
+        "sha256": "7d3815f8861f97d44faf9bf6538a93c6c24d3115444e33c8daf11f5b16e88549"
+      }
+    },
+    "benchmarkScripts": [
+      {
+        "path": "scripts/benchmarks/measure-synthesis-publication.mjs",
+        "sha256": "97d2f0f0917e87a415e813bb2367bbd18eb198eb22f180a2fec0f1cbaecd97e4"
+      },
+      {
+        "path": "scripts/benchmarks/measure-synthesis-reads.mjs",
+        "sha256": "fed8acd4d7befe24d8741e78569165491bdb93a4c2e7caee085ebe7ce88e8318"
+      }
+    ],
+    "baselineReferenceIsExact": true,
+    "candidateIdentification": "Built artifact hashes identify the measured working-tree code. This document does not invent a candidate commit hash."
+  },
+  "methodology": {
+    "timingScope": "Publication timings exclude fixture creation, stage population, hashing and post-commit read probes. Observer mode measures callback/snapshot overhead, not terminal rendering. No checkpoint/backpressure reader contention was simulated.",
+    "readTiming": "Both implementations read the same immutable generated database. Three paired repetitions alternate baseline/candidate execution order; each probe records one first round and two warm rounds. Reported warm medians use all six warm observations.",
+    "readConnectionPragmas": {
+      "cache_size": -64000,
+      "temp_store": "MEMORY",
+      "mmap_size": 268435456
+    },
+    "storageHash": {
+      "algorithm": "SHA-256",
+      "edgeColumns": [
+        "source",
+        "target",
+        "kind",
+        "metadata",
+        "line",
+        "col",
+        "provenance"
+      ],
+      "edgeOrder": "source, target, kind, IFNULL(line,-1), IFNULL(col,-1)",
+      "encoding": "For each SQLite result object: JSON.stringify(row) followed by a newline; metadata is the stored value, including its exact JSON text. Volatile edge row IDs are excluded.",
+      "inputOrder": "file_path",
+      "inputEncoding": "JSON.stringify({file_path}) followed by a newline"
+    },
+    "readHash": {
+      "algorithm": "SHA-256",
+      "encoding": "Each returned Edge object is serialized with JSON.stringify. For each request, the ordered hash absorbs JSON.stringify(the serialized edge array); the set hash absorbs JSON.stringify(the lexically sorted serialized edge array). Requests are absorbed in their deterministic request order.",
+      "contract": "Ordinary single-node controls require cross-version ordered parity. Default source/target batches preserve the historical unordered contract and require exact per-request set parity. The new between-node reader is canonical; its historical baseline was unordered. Explicit ordered consumer convergence is checked separately."
+    },
+    "rowMutationAccounting": "Main edge/input mutations are separated from private TEMP ID-table writes. A no-op publish can therefore have zero main mutations while still snapshotting old synthesized IDs.",
+    "walAccounting": "WAL file bytes are captured before publisher connection close/checkpoint.",
+    "isolation": "Fixtures were generated in temporary directories; no user graph was opened or mutated."
+  },
+  "baselineRef": "654a4a0f757b40b504aebca94904471b8dd7d7bc",
+  "publication": {
+    "filename": "publication-benchmark-node-final.json",
+    "runtime": "v24.22.3",
+    "sqlite": "3.54.1",
+    "candidateStageSha256": "fa4ce2c28461a15f00273869943a40f7924176d5fe96d7a5d6b60428ac7813cf",
+    "candidateQueriesSha256": "03161bbfc0426458e54c962602ce24d9f0c8f7997aa5e92d98ccacee187d2617",
+    "templateBytes": 43864064,
+    "cases": 27,
+    "validation": "All compared logical edge/input hashes and canonical/set read probes matched.",
+    "results": [
+      {
+        "percent": 0,
+        "mode": "baseline",
+        "milliseconds": 697.2477449999997,
+        "samples": [
+          697.2477449999997,
+          706.1895199999999,
+          574.8202369999999
+        ],
+        "walBytes": 23554072,
+        "settings": {
+          "cache_size": -2000,
+          "temp_store": 0,
+          "temp.cache_size": 0,
+          "mmap_size": 0
+        },
+        "writes": {
+          "begin": 0,
+          "edgesDeleted": 20000,
+          "edgesInserted": 20000,
+          "inputRowsChanged": 2000,
+          "commit": 0
+        },
+        "progress": null
+      },
+      {
+        "percent": 0,
+        "mode": "candidate",
+        "milliseconds": 60.46154100000058,
+        "samples": [
+          59.576734000000215,
+          64.98778200000015,
+          60.46154100000058
+        ],
+        "walBytes": 0,
+        "settings": {
+          "cache_size": -64000,
+          "temp_store": 1,
+          "temp.cache_size": -8192,
+          "mmap_size": 0
+        },
+        "writes": {
+          "begin": 0,
+          "tempRowsChanged": 20000,
+          "edgesDeleted": 0,
+          "edgesInserted": 0,
+          "inputRowsChanged": 0,
+          "commit": 0
+        },
+        "progress": null
+      },
+      {
+        "percent": 0,
+        "mode": "candidate-progress",
+        "milliseconds": 76.80900800000018,
+        "samples": [
+          76.80900800000018,
+          75.682737000001,
+          222.9038240000009
+        ],
+        "walBytes": 0,
+        "settings": {
+          "cache_size": -64000,
+          "temp_store": 1,
+          "temp.cache_size": -8192,
+          "mmap_size": 0
+        },
+        "writes": {
+          "begin": 0,
+          "tempRowsChanged": 20000,
+          "edgesDeleted": 0,
+          "edgesInserted": 0,
+          "inputRowsChanged": 0,
+          "commit": 0
+        },
+        "progress": {
+          "calls": 42,
+          "phases": {
+            "waiting": {
+              "calls": 1,
+              "firstCurrent": 0,
+              "lastCurrent": 0,
+              "total": 0,
+              "startedAt": 8490.296151,
+              "milliseconds": 0.5833700000002864
+            },
+            "preparing": {
+              "calls": 13,
+              "firstCurrent": 0,
+              "lastCurrent": 20000,
+              "total": 20000,
+              "startedAt": 8490.879521,
+              "milliseconds": 18.002355999999054
+            },
+            "comparing": {
+              "calls": 11,
+              "firstCurrent": 0,
+              "lastCurrent": 20000,
+              "total": 20000,
+              "startedAt": 8508.881877,
+              "milliseconds": 30.42627999999968
+            },
+            "inserting": {
+              "calls": 11,
+              "firstCurrent": 0,
+              "lastCurrent": 20000,
+              "total": 20000,
+              "startedAt": 8539.308157,
+              "milliseconds": 26.3266820000008
+            },
+            "inputs": {
+              "calls": 3,
+              "firstCurrent": 0,
+              "lastCurrent": 2001,
+              "total": 2001,
+              "startedAt": 8565.634839,
+              "milliseconds": 1.1750840000004246
+            },
+            "committing": {
+              "calls": 1,
+              "firstCurrent": 0,
+              "lastCurrent": 0,
+              "total": 0,
+              "startedAt": 8566.809923,
+              "milliseconds": 0.10563899999942805
+            },
+            "checkpointing": {
+              "calls": 1,
+              "firstCurrent": 0,
+              "lastCurrent": 0,
+              "total": 0,
+              "startedAt": 8566.915562,
+              "milliseconds": 0.009034000000610831
+            },
+            "complete": {
+              "calls": 1,
+              "firstCurrent": 42001,
+              "lastCurrent": 42001,
+              "total": 42001,
+              "startedAt": 8566.924596,
+              "milliseconds": 0
+            }
+          }
+        }
+      },
+      {
+        "percent": 1,
+        "mode": "baseline",
+        "milliseconds": 582.1477059999961,
+        "samples": [
+          618.4704559999991,
+          578.0147829999987,
+          582.1477059999961
+        ],
+        "walBytes": 23516992,
+        "settings": {
+          "cache_size": -2000,
+          "temp_store": 0,
+          "temp.cache_size": 0,
+          "mmap_size": 0
+        },
+        "writes": {
+          "begin": 0,
+          "edgesDeleted": 20000,
+          "edgesInserted": 19933,
+          "inputRowsChanged": 2000,
+          "commit": 0
+        },
+        "progress": null
+      },
+      {
+        "percent": 1,
+        "mode": "candidate",
+        "milliseconds": 70.49176499999885,
+        "samples": [
+          78.24123600000166,
+          67.38901299999998,
+          70.49176499999885
+        ],
+        "walBytes": 2727472,
+        "settings": {
+          "cache_size": -64000,
+          "temp_store": 1,
+          "temp.cache_size": -8192,
+          "mmap_size": 0
+        },
+        "writes": {
+          "begin": 0,
+          "tempRowsChanged": 20000,
+          "edgesDeleted": 200,
+          "edgesInserted": 133,
+          "inputRowsChanged": 20,
+          "commit": 0
+        },
+        "progress": null
+      },
+      {
+        "percent": 1,
+        "mode": "candidate-progress",
+        "milliseconds": 84.4327639999974,
+        "samples": [
+          84.4327639999974,
+          86.86892599999555,
+          82.81833999999799
+        ],
+        "walBytes": 2727472,
+        "settings": {
+          "cache_size": -64000,
+          "temp_store": 1,
+          "temp.cache_size": -8192,
+          "mmap_size": 0
+        },
+        "writes": {
+          "begin": 0,
+          "tempRowsChanged": 20000,
+          "edgesDeleted": 200,
+          "edgesInserted": 133,
+          "inputRowsChanged": 20,
+          "commit": 0
+        },
+        "progress": {
+          "calls": 42,
+          "phases": {
+            "waiting": {
+              "calls": 1,
+              "firstCurrent": 0,
+              "lastCurrent": 0,
+              "total": 0,
+              "startedAt": 35290.695995,
+              "milliseconds": 0.6614990000016405
+            },
+            "preparing": {
+              "calls": 13,
+              "firstCurrent": 0,
+              "lastCurrent": 20000,
+              "total": 20000,
+              "startedAt": 35291.357494,
+              "milliseconds": 20.36283199999889
+            },
+            "comparing": {
+              "calls": 11,
+              "firstCurrent": 0,
+              "lastCurrent": 20000,
+              "total": 20000,
+              "startedAt": 35311.720326,
+              "milliseconds": 33.029546999998274
+            },
+            "inserting": {
+              "calls": 11,
+              "firstCurrent": 0,
+              "lastCurrent": 19933,
+              "total": 19933,
+              "startedAt": 35344.749873,
+              "milliseconds": 25.285315000000992
+            },
+            "inputs": {
+              "calls": 3,
+              "firstCurrent": 0,
+              "lastCurrent": 2001,
+              "total": 2001,
+              "startedAt": 35370.035188,
+              "milliseconds": 2.4224469999971916
+            },
+            "committing": {
+              "calls": 1,
+              "firstCurrent": 0,
+              "lastCurrent": 0,
+              "total": 0,
+              "startedAt": 35372.457635,
+              "milliseconds": 2.6233609999981127
+            },
+            "checkpointing": {
+              "calls": 1,
+              "firstCurrent": 0,
+              "lastCurrent": 0,
+              "total": 0,
+              "startedAt": 35375.080996,
+              "milliseconds": 0.010837000001629349
+            },
+            "complete": {
+              "calls": 1,
+              "firstCurrent": 41934,
+              "lastCurrent": 41934,
+              "total": 41934,
+              "startedAt": 35375.091833,
+              "milliseconds": 0
+            }
+          }
+        }
+      },
+      {
+        "percent": 100,
+        "mode": "baseline",
+        "milliseconds": 475.7199600000022,
+        "samples": [
+          460.35933099999966,
+          508.7742670000007,
+          475.7199600000022
+        ],
+        "walBytes": 22742432,
+        "settings": {
+          "cache_size": -2000,
+          "temp_store": 0,
+          "temp.cache_size": 0,
+          "mmap_size": 0
+        },
+        "writes": {
+          "begin": 0,
+          "edgesDeleted": 20000,
+          "edgesInserted": 13333,
+          "inputRowsChanged": 2000,
+          "commit": 0
+        },
+        "progress": null
+      },
+      {
+        "percent": 100,
+        "mode": "candidate",
+        "milliseconds": 420.6218879999942,
+        "samples": [
+          425.8273030000055,
+          420.6218879999942,
+          377.6865900000121
+        ],
+        "walBytes": 23335712,
+        "settings": {
+          "cache_size": -64000,
+          "temp_store": 1,
+          "temp.cache_size": -8192,
+          "mmap_size": 0
+        },
+        "writes": {
+          "begin": 0,
+          "tempRowsChanged": 20000,
+          "edgesDeleted": 20000,
+          "edgesInserted": 13333,
+          "inputRowsChanged": 2000,
+          "commit": 0
+        },
+        "progress": null
+      },
+      {
+        "percent": 100,
+        "mode": "candidate-progress",
+        "milliseconds": 382.5844780000043,
+        "samples": [
+          437.5721679999988,
+          371.47155300000304,
+          382.5844780000043
+        ],
+        "walBytes": 23335712,
+        "settings": {
+          "cache_size": -64000,
+          "temp_store": 1,
+          "temp.cache_size": -8192,
+          "mmap_size": 0
+        },
+        "writes": {
+          "begin": 0,
+          "tempRowsChanged": 20000,
+          "edgesDeleted": 20000,
+          "edgesInserted": 13333,
+          "inputRowsChanged": 2000,
+          "commit": 0
+        },
+        "progress": {
+          "calls": 39,
+          "phases": {
+            "waiting": {
+              "calls": 1,
+              "firstCurrent": 0,
+              "lastCurrent": 0,
+              "total": 0,
+              "startedAt": 60431.880087,
+              "milliseconds": 0.6235710000037216
+            },
+            "preparing": {
+              "calls": 13,
+              "firstCurrent": 0,
+              "lastCurrent": 20000,
+              "total": 20000,
+              "startedAt": 60432.503658,
+              "milliseconds": 19.68308799999795
+            },
+            "comparing": {
+              "calls": 11,
+              "firstCurrent": 0,
+              "lastCurrent": 20000,
+              "total": 20000,
+              "startedAt": 60452.186746,
+              "milliseconds": 216.01678700000048
+            },
+            "inserting": {
+              "calls": 8,
+              "firstCurrent": 0,
+              "lastCurrent": 13333,
+              "total": 13333,
+              "startedAt": 60668.203533,
+              "milliseconds": 179.31225399999676
+            },
+            "inputs": {
+              "calls": 3,
+              "firstCurrent": 0,
+              "lastCurrent": 2001,
+              "total": 2001,
+              "startedAt": 60847.515787,
+              "milliseconds": 2.2040470000065397
+            },
+            "committing": {
+              "calls": 1,
+              "firstCurrent": 0,
+              "lastCurrent": 0,
+              "total": 0,
+              "startedAt": 60849.719834,
+              "milliseconds": 19.68173399999796
+            },
+            "checkpointing": {
+              "calls": 1,
+              "firstCurrent": 0,
+              "lastCurrent": 0,
+              "total": 0,
+              "startedAt": 60869.401568,
+              "milliseconds": 0.02078099999926053
+            },
+            "complete": {
+              "calls": 1,
+              "firstCurrent": 35334,
+              "lastCurrent": 35334,
+              "total": 35334,
+              "startedAt": 60869.422349,
+              "milliseconds": 0
+            }
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "nodes": 20000,
+      "baseEdges": 60000,
+      "synthEdges": 20000,
+      "files": 2000,
+      "hubEdges": 4000,
+      "malformedEvery": 11,
+      "iterations": 3,
+      "changes": [
+        0,
+        1,
+        100
+      ],
+      "modes": [
+        "baseline",
+        "candidate",
+        "candidate-progress"
+      ],
+      "probeCount": 64,
+      "batchSize": 500
+    },
+    "logicalResultsByPercentChanged": {
+      "0": {
+        "edges": {
+          "count": 80000,
+          "sha256": "b221770e3d9f71dbb30c9fb3a8b22eeffc4fb78b9c437432f9356ee2dee4fb1f"
+        },
+        "base": {
+          "count": 60000,
+          "sha256": "bf84db00bbdce9c8e2360486093aba0970724cb0c5b616204a9c9be53aadb845"
+        },
+        "inputs": {
+          "count": 1000,
+          "sha256": "cf6ea65217ae29be5a8850fb40b66e7b48f9f214a65cc0232f8eb5a2880bfda2"
+        }
+      },
+      "1": {
+        "edges": {
+          "count": 79933,
+          "sha256": "ea23ed6ffbde6de4f4dd4e8bbb4411e5bae63fe4955528c482818cf15e5411cf"
+        },
+        "base": {
+          "count": 60000,
+          "sha256": "bf84db00bbdce9c8e2360486093aba0970724cb0c5b616204a9c9be53aadb845"
+        },
+        "inputs": {
+          "count": 1000,
+          "sha256": "7604d226e091fb06e1f01e44e6e84afab0be0ed9286521e0857e16d8eb349f06"
+        }
+      },
+      "100": {
+        "edges": {
+          "count": 73333,
+          "sha256": "ae5130d38e8fdd944aa96bcd35774eb7f6fcc2454ca2b61c6e893878a4f9f73f"
+        },
+        "base": {
+          "count": 60000,
+          "sha256": "bf84db00bbdce9c8e2360486093aba0970724cb0c5b616204a9c9be53aadb845"
+        },
+        "inputs": {
+          "count": 1000,
+          "sha256": "1e366c2e3255d58987f01738a7ed3c855d28751f62afcf610c4076a6ef644ca0"
+        }
+      }
+    },
+    "readDiagnosticNote": "Only publication timings are used from this run; final read timings and fingerprints are recorded separately under reads."
+  },
+  "reads": [
+    {
+      "filename": "publication-reads-node-default-final.json",
+      "runtime": {
+        "node": "v24.22.3",
+        "bun": null,
+        "sqlite": "3.54.1",
+        "arrayRowsSupported": true,
+        "arrayRow": [
+          1
+        ]
+      },
+      "fixture": "deliberately malformed base metadata every 11 rows",
+      "baselineRef": "654a4a0f757b40b504aebca94904471b8dd7d7bc",
+      "baselineQueriesSha256": "f592280e57820dd99a356ea3d6dd373eea64cfef930b5acea75d9c78e5ea758e",
+      "candidateQueriesSha256": "7d3815f8861f97d44faf9bf6538a93c6c24d3115444e33c8daf11f5b16e88549",
+      "probes": {
+        "outgoing": {
+          "rows": 20324,
+          "queriesPerRound": 64,
+          "baselineMs": 51.836093000005434,
+          "candidateMs": 53.60854149999932,
+          "percentChange": 3.419332741751391,
+          "warmSamples": [
+            [
+              51.88148000000018,
+              50.983088000000066,
+              50.14640999999665,
+              53.22126599999774,
+              51.79070600001069,
+              62.90188300000409
+            ],
+            [
+              56.30858600000283,
+              57.10512199999857,
+              51.31492300000082,
+              51.83911300000091,
+              49.730594999995446,
+              55.37796999999773
+            ]
+          ],
+          "firstSamples": [
+            [
+              127.09907400000017,
+              50.56673899999987,
+              62.48177700000815
+            ],
+            [
+              55.26040700000203,
+              50.88043800000651,
+              53.81808100000126
+            ]
+          ],
+          "setSha256": "37a4622ec65980809349aac2972e9b88b699df443a1c35f810305d5da5f16317",
+          "orderContract": "canonical",
+          "orderedControlSha256": "1179a4aea11e8f561ce56d594a03c3e3f110cca7c5f57dd8b1e6ae20df8d9210"
+        },
+        "incoming": {
+          "rows": 20287,
+          "queriesPerRound": 64,
+          "baselineMs": 51.79864999999893,
+          "candidateMs": 51.3839425000001,
+          "percentChange": -0.8006144947770522,
+          "warmSamples": [
+            [
+              63.750733000000196,
+              51.51044500000012,
+              50.127369000000726,
+              52.08685499999774,
+              54.709452999999485,
+              51.42489399999249
+            ],
+            [
+              57.73744800000077,
+              52.23235299999851,
+              50.535532000001695,
+              109.74944400000368,
+              49.09884899999088,
+              50.27744299998449
+            ]
+          ],
+          "firstSamples": [
+            [
+              85.59206199999971,
+              50.52121199999965,
+              53.94908800000485
+            ],
+            [
+              58.823279000001094,
+              60.60889099999804,
+              54.44484100000045
+            ]
+          ],
+          "setSha256": "b265bb40d3882766b2ba58a6cff212a1870b01324039cb4ae37b11991cb2e033",
+          "orderContract": "canonical",
+          "orderedControlSha256": "f13abfc17035aa841b3b02a21e08df2df598f614b10ea0a9488244ae1fea599d"
+        },
+        "hubOutgoing": {
+          "rows": 2007,
+          "queriesPerRound": 1,
+          "baselineMs": 4.927011499999935,
+          "candidateMs": 4.662856500000316,
+          "percentChange": -5.361363577081613,
+          "warmSamples": [
+            [
+              4.549623999999994,
+              4.423122999999919,
+              4.966279000000213,
+              5.205198999999993,
+              5.052413000001252,
+              4.887743999999657
+            ],
+            [
+              4.621087999999872,
+              4.637924000000112,
+              5.131358000000546,
+              4.687789000000521,
+              4.634200999998939,
+              5.371713999998974
+            ]
+          ],
+          "firstSamples": [
+            [
+              4.957209999999918,
+              5.21835800000008,
+              8.875310999999783
+            ],
+            [
+              4.883514000000105,
+              13.635401999999885,
+              5.303400999999212
+            ]
+          ],
+          "setSha256": "019661dc1255d4f373d2eb249e6df933962d4f6ce0db9fb5c6ce6c7f125c4ffa",
+          "orderContract": "canonical",
+          "orderedControlSha256": "b0b7dc6e9088ca210ab7ca7e215def21d5d28d9b412c6c397db2cd01ee27c11a"
+        },
+        "hubIncoming": {
+          "rows": 2004,
+          "queriesPerRound": 1,
+          "baselineMs": 5.119025500000134,
+          "candidateMs": 4.990472499999669,
+          "percentChange": -2.511278758046076,
+          "warmSamples": [
+            [
+              4.732390000000009,
+              4.716365999999994,
+              5.345470999999634,
+              5.167942000000039,
+              5.293567000000621,
+              5.07010900000023
+            ],
+            [
+              4.720197999999982,
+              4.949003000000175,
+              5.565631999999823,
+              5.007450999999492,
+              5.040404000001217,
+              4.973493999999846
+            ]
+          ],
+          "firstSamples": [
+            [
+              4.657457000000022,
+              5.764271999999437,
+              5.034877000000051
+            ],
+            [
+              4.9543109999999615,
+              5.199381000000358,
+              5.120044999999664
+            ]
+          ],
+          "setSha256": "8d7a8d4380a72d942bbf82242a261b0afc62164f9b59304b9b53d407cc8e60fb",
+          "orderContract": "canonical",
+          "orderedControlSha256": "a5734f7787eadc1ed28a960d5c70a07e0198f020ca8b676121fe8690ed711fc8"
+        },
+        "batchOutgoing": {
+          "rows": 7663,
+          "queriesPerRound": 2,
+          "baselineMs": 20.641058500000327,
+          "candidateMs": 11.293368499999815,
+          "percentChange": -45.28687324828987,
+          "warmSamples": [
+            [
+              21.4183569999999,
+              19.427494000000024,
+              19.504110999999284,
+              20.42893499999991,
+              20.853182000000743,
+              21.81953000000067
+            ],
+            [
+              13.395297999999912,
+              10.435085999999956,
+              10.313161999999465,
+              10.566983000000619,
+              12.049129000000903,
+              12.019753999999011
+            ]
+          ],
+          "firstSamples": [
+            [
+              26.236315999999988,
+              25.61750900000061,
+              21.993492999999944
+            ],
+            [
+              14.460845999999947,
+              11.157675000000381,
+              13.773409999999785
+            ]
+          ],
+          "setSha256": "5067a1aff83282cf528297f740c3a956f6859f2024237cd6a7ba89d128c87be0",
+          "orderContract": "unordered"
+        },
+        "batchIncoming": {
+          "rows": 7609,
+          "queriesPerRound": 2,
+          "baselineMs": 19.910976500000515,
+          "candidateMs": 10.696574000000055,
+          "percentChange": -46.27800399443102,
+          "warmSamples": [
+            [
+              25.353403999999955,
+              19.64262800000006,
+              18.569851999999628,
+              18.565424999999777,
+              20.179325000000972,
+              24.692776000001686
+            ],
+            [
+              10.40366799999947,
+              10.662257999999383,
+              23.45035200000075,
+              23.0353240000004,
+              10.387842000000092,
+              10.730890000000727
+            ]
+          ],
+          "firstSamples": [
+            [
+              20.487961999999925,
+              19.063115999999354,
+              19.83863200000087
+            ],
+            [
+              10.401376000000255,
+              12.374559999999292,
+              10.527913999998418
+            ]
+          ],
+          "setSha256": "ffa655acd5fd406214fffda95977d97130d1a962878de5687512f2a280bb3729",
+          "orderContract": "unordered"
+        },
+        "between": {
+          "rows": 1149,
+          "queriesPerRound": 2,
+          "baselineMs": 103.76185550000093,
+          "candidateMs": 101.52660000000083,
+          "percentChange": -2.154216970416545,
+          "warmSamples": [
+            [
+              103.85381900000016,
+              104.59589000000005,
+              98.83419400000002,
+              106.93544999999995,
+              101.64457499999844,
+              103.66989200000171
+            ],
+            [
+              100.99711700000034,
+              102.14789100000007,
+              107.45396300000084,
+              98.22649699999965,
+              99.29043000000092,
+              102.05608300000131
+            ]
+          ],
+          "firstSamples": [
+            [
+              102.87104700000009,
+              100.33305000000018,
+              116.46338200000173
+            ],
+            [
+              108.83961100000033,
+              101.0071710000002,
+              100.85070399999859
+            ]
+          ],
+          "setSha256": "38021ae79a999754b8865a83a157a314983dcb55e7585452c4953f0f1e3cc745",
+          "orderContract": "unordered"
+        },
+        "batchOutgoingCalls": {
+          "rows": 7543,
+          "queriesPerRound": 2,
+          "baselineMs": 20.862148499999876,
+          "candidateMs": 9.975020499999573,
+          "percentChange": -52.18603443456635,
+          "warmSamples": [
+            [
+              32.93302100000005,
+              21.731079000000136,
+              20.86928799999987,
+              20.855008999999882,
+              20.308241000000635,
+              19.357394999999087
+            ],
+            [
+              9.495468000000074,
+              8.884636999999657,
+              22.922476000000643,
+              9.830903999999464,
+              10.119136999999682,
+              10.253580000000511
+            ]
+          ],
+          "firstSamples": [
+            [
+              48.105684999999994,
+              33.014484000000266,
+              21.70056999999906
+            ],
+            [
+              10.455356999999367,
+              15.358659999999873,
+              11.313398000000234
+            ]
+          ],
+          "setSha256": "76ba593e8a1c7b060478414f4032b2679bcfbad264b0d89ca074137bc23c594c",
+          "orderContract": "unordered"
+        },
+        "batchIncomingCalls": {
+          "rows": 7480,
+          "queriesPerRound": 2,
+          "baselineMs": 21.27665699999943,
+          "candidateMs": 9.851925500000107,
+          "percentChange": -53.69608345897399,
+          "warmSamples": [
+            [
+              38.77168000000006,
+              21.117863999999827,
+              20.730180999999902,
+              20.114419999999882,
+              21.435449999999037,
+              25.011327000000165
+            ],
+            [
+              9.709771000000273,
+              9.99407999999994,
+              8.682272000000012,
+              9.158989999999903,
+              10.623397999999725,
+              10.080168000000413
+            ]
+          ],
+          "firstSamples": [
+            [
+              49.94561999999996,
+              21.32907199999954,
+              20.711590000000797
+            ],
+            [
+              9.422087999999803,
+              9.490821999999753,
+              10.079477999999654
+            ]
+          ],
+          "setSha256": "304ccd16418c6399c8df642a759df069eef695488a03058cb9ea34ad49703fc4",
+          "orderContract": "unordered"
+        },
+        "betweenCalls": {
+          "rows": 1139,
+          "queriesPerRound": 2,
+          "baselineMs": 104.18422950000058,
+          "candidateMs": 102.11662999999953,
+          "percentChange": -1.9845609166798561,
+          "warmSamples": [
+            [
+              102.894362,
+              102.64629800000012,
+              104.34627600000022,
+              105.59506799999963,
+              104.02218300000095,
+              108.74973599999976
+            ],
+            [
+              102.43867099999989,
+              106.8022190000006,
+              105.56122799999957,
+              97.9085500000001,
+              101.79458899999918,
+              101.7907830000022
+            ]
+          ],
+          "firstSamples": [
+            [
+              104.89916700000003,
+              107.8048319999998,
+              103.25073000000157
+            ],
+            [
+              105.25897299999997,
+              101.98896000000059,
+              105.82311699999991
+            ]
+          ],
+          "setSha256": "42fb2ffc059bbd17e50689c81e373935568636fab1cd58581d46b9b5753b7bc9",
+          "orderContract": "unordered"
+        },
+        "batchOutgoingContains": {
+          "rows": 120,
+          "queriesPerRound": 2,
+          "baselineMs": 1.0037689999996928,
+          "candidateMs": 0.9015200000001187,
+          "percentChange": -10.186507054870741,
+          "warmSamples": [
+            [
+              1.0047859999999673,
+              0.9811100000001716,
+              1.0027519999994183,
+              1.0127270000002682,
+              1.0475409999999101,
+              0.9568639999979496
+            ],
+            [
+              0.8664269999994758,
+              0.8143580000000838,
+              0.9366130000007615,
+              0.9455559999996694,
+              0.8386940000000322,
+              0.9950710000011895
+            ]
+          ],
+          "firstSamples": [
+            [
+              1.439162000000124,
+              1.384598000000551,
+              1.3139229999997042
+            ],
+            [
+              1.1309860000001208,
+              1.176234000000477,
+              1.179298999999446
+            ]
+          ],
+          "setSha256": "b5389f66532ac82e6ebafdc37648ef41ef697cc0135ec1df476374a2e27a1060",
+          "orderContract": "unordered"
+        },
+        "batchIncomingContains": {
+          "rows": 129,
+          "queriesPerRound": 2,
+          "baselineMs": 1.036993999999595,
+          "candidateMs": 0.8614944999994805,
+          "percentChange": -16.92386841198532,
+          "warmSamples": [
+            [
+              0.9966129999997975,
+              1.4856709999999111,
+              1.0294420000000173,
+              1.0152100000004793,
+              1.0445459999991726,
+              1.2536310000014055
+            ],
+            [
+              0.8089199999999437,
+              0.7886499999999614,
+              0.9366730000001553,
+              0.8384039999991728,
+              1.0598989999980404,
+              0.8845849999997881
+            ]
+          ],
+          "firstSamples": [
+            [
+              1.2494449999994686,
+              1.3135609999990265,
+              1.2253680000012537
+            ],
+            [
+              1.117363999999725,
+              1.5232269999996788,
+              1.1416319999989355
+            ]
+          ],
+          "setSha256": "b5ea13b26588f9f9935f870e7335097cf552c8a1486a410368f92cf025252f61",
+          "orderContract": "unordered"
+        },
+        "betweenContains": {
+          "rows": 10,
+          "queriesPerRound": 2,
+          "baselineMs": 99.94129899999984,
+          "candidateMs": 99.3300160000017,
+          "percentChange": -0.611642039992033,
+          "warmSamples": [
+            [
+              100.9643060000003,
+              99.86145299999998,
+              98.61457399999927,
+              100.0211449999997,
+              100.24021599999833,
+              98.8202739999997
+            ],
+            [
+              98.70606099999986,
+              98.76990699999988,
+              104.56362400000035,
+              99.92486899999949,
+              99.07809200000156,
+              99.58194000000185
+            ]
+          ],
+          "firstSamples": [
+            [
+              99.78635200000008,
+              99.40341399999943,
+              99.68709200000012
+            ],
+            [
+              101.75467900000012,
+              102.8810110000004,
+              101.06648000000132
+            ]
+          ],
+          "setSha256": "004f7a88cfe18def3f12e7f50ad714a8ccc6e452a3b93fc7995e7615a0d1ec8d",
+          "orderContract": "unordered"
+        }
+      },
+      "validation": "Canonical reads and every batch result set matched on the same immutable fixture.",
+      "parameters": {
+        "nodes": 5000,
+        "baseEdges": 15000,
+        "synthEdges": 5000,
+        "files": 500,
+        "hubEdges": 4000,
+        "iterations": 1,
+        "changes": [
+          0
+        ],
+        "modes": [
+          "baseline"
+        ],
+        "probeCount": 64,
+        "batchSize": 500
+      },
+      "sampleModeOrder": [
+        "baseline",
+        "candidate"
+      ]
+    },
+    {
+      "filename": "publication-reads-node-valid-final.json",
+      "runtime": {
+        "node": "v24.22.3",
+        "bun": null,
+        "sqlite": "3.54.1",
+        "arrayRowsSupported": true,
+        "arrayRow": [
+          1
+        ]
+      },
+      "fixture": "all valid metadata",
+      "baselineRef": "654a4a0f757b40b504aebca94904471b8dd7d7bc",
+      "baselineQueriesSha256": "f592280e57820dd99a356ea3d6dd373eea64cfef930b5acea75d9c78e5ea758e",
+      "candidateQueriesSha256": "7d3815f8861f97d44faf9bf6538a93c6c24d3115444e33c8daf11f5b16e88549",
+      "probes": {
+        "outgoing": {
+          "rows": 20324,
+          "queriesPerRound": 64,
+          "baselineMs": 52.34419249999792,
+          "candidateMs": 46.98721000000569,
+          "percentChange": -10.23414870712246,
+          "warmSamples": [
+            [
+              48.63463600000006,
+              49.02178900000007,
+              64.91560499999923,
+              83.70564499999637,
+              55.318185999996786,
+              49.37019899999905
+            ],
+            [
+              46.13612000000376,
+              51.21693100000084,
+              47.11617000000297,
+              44.55131700000675,
+              46.85825000000841,
+              47.56493400000363
+            ]
+          ],
+          "firstSamples": [
+            [
+              67.0795550000001,
+              64.29548999999679,
+              110.07620999999926
+            ],
+            [
+              50.386412000000746,
+              48.07013499999721,
+              53.34547199999906
+            ]
+          ],
+          "setSha256": "dcd4036f4a2f23c21efd2d91d86da30ffaf52e0f83a6464a3e5457de1f63152c",
+          "orderContract": "canonical",
+          "orderedControlSha256": "a9a0a0b41f45cac9615f08aa3e74b59d1dc113fbbfc5ef0a8d1bab179f4face9"
+        },
+        "incoming": {
+          "rows": 20287,
+          "queriesPerRound": 64,
+          "baselineMs": 52.00537549999899,
+          "candidateMs": 46.91833099999576,
+          "percentChange": -9.781766694489747,
+          "warmSamples": [
+            [
+              47.92364400000014,
+              48.07183299999963,
+              51.28573099999994,
+              56.60373100000106,
+              55.56679599999188,
+              52.72501999999804
+            ],
+            [
+              47.35076599999866,
+              45.32226200000014,
+              46.203702999992856,
+              49.0496630000016,
+              46.48589599999286,
+              54.530987999996796
+            ]
+          ],
+          "firstSamples": [
+            [
+              58.69698400000027,
+              57.808916999996654,
+              53.124691999997594
+            ],
+            [
+              48.65920899999901,
+              61.7959959999971,
+              48.322339999993346
+            ]
+          ],
+          "setSha256": "5faa47e5ebd02dc324aa7b186f82cedde747d84ffbd0c4f292fad0c66002a41d",
+          "orderContract": "canonical",
+          "orderedControlSha256": "a134780a274ff9a67edb827f5b0047bbb19b315c2ad0880754ccc0ceaa02602a"
+        },
+        "hubOutgoing": {
+          "rows": 2007,
+          "queriesPerRound": 1,
+          "baselineMs": 4.50552000000107,
+          "candidateMs": 4.2098125000002256,
+          "percentChange": -6.563226886147977,
+          "warmSamples": [
+            [
+              4.358061000000021,
+              4.421708999999964,
+              4.458379000000605,
+              6.42480599999999,
+              4.552661000001535,
+              6.474812000000384
+            ],
+            [
+              5.785875000000033,
+              4.095440000000053,
+              4.167750000000524,
+              3.9870160000000396,
+              4.251874999999927,
+              4.4692529999992985
+            ]
+          ],
+          "firstSamples": [
+            [
+              4.567207999999937,
+              4.503767000000153,
+              6.574470999999903
+            ],
+            [
+              4.60414800000035,
+              4.295151999999689,
+              4.539499000000433
+            ]
+          ],
+          "setSha256": "19caf50b2d7b432ea172442a82cc21c54a8dddba652a97552a2be7efd951af1d",
+          "orderContract": "canonical",
+          "orderedControlSha256": "5f2357a0f7a79bd4e26bd516fcbeb80f920b2496d06d773772cf495952b50ca2"
+        },
+        "hubIncoming": {
+          "rows": 2004,
+          "queriesPerRound": 1,
+          "baselineMs": 4.790489999999409,
+          "candidateMs": 4.463920999999573,
+          "percentChange": -6.817027068209647,
+          "warmSamples": [
+            [
+              5.114314000000036,
+              4.604773999999907,
+              4.70203599999968,
+              6.782836000000316,
+              4.872863999999026,
+              4.708115999999791
+            ],
+            [
+              4.19013300000006,
+              4.160077000000001,
+              4.915019000000029,
+              4.264114999999947,
+              7.124458999998751,
+              4.663726999999199
+            ]
+          ],
+          "firstSamples": [
+            [
+              4.478993999999943,
+              6.718549000000166,
+              4.925443000000087
+            ],
+            [
+              4.22542599999997,
+              4.102872000000389,
+              4.787424000000101
+            ]
+          ],
+          "setSha256": "da1582aedfd6887221155b9978c56f104ffde06e90899eefb50530ecb8034eb4",
+          "orderContract": "canonical",
+          "orderedControlSha256": "5beb3d8d3dbc0fe613001ef4be5b37f14ea953b686ce6fa22988c972cd4c6d2e"
+        },
+        "batchOutgoing": {
+          "rows": 7663,
+          "queriesPerRound": 2,
+          "baselineMs": 22.6165575,
+          "candidateMs": 12.5528460000005,
+          "percentChange": -44.49709687249928,
+          "warmSamples": [
+            [
+              20.731588999999985,
+              122.95327000000009,
+              18.669505999999274,
+              18.93599600000016,
+              24.501526000000013,
+              199.63385700000072
+            ],
+            [
+              12.30889500000012,
+              11.741946999999982,
+              10.484107000000222,
+              16.452567000000272,
+              18.07354900000064,
+              12.796797000000879
+            ]
+          ],
+          "firstSamples": [
+            [
+              22.08886999999993,
+              21.728751999999986,
+              22.34539600000062
+            ],
+            [
+              13.516048999999839,
+              12.220240000000558,
+              22.979221999998117
+            ]
+          ],
+          "setSha256": "dab78544334b54bf56e9218f5911cfb74d2591ce19a676b55d5ea90e885cfc22",
+          "orderContract": "unordered"
+        },
+        "batchIncoming": {
+          "rows": 7609,
+          "queriesPerRound": 2,
+          "baselineMs": 22.189581499999804,
+          "candidateMs": 11.009115500000007,
+          "percentChange": -50.386105749673085,
+          "warmSamples": [
+            [
+              29.335765000000038,
+              19.660497000000078,
+              21.731995000000097,
+              17.892752999999175,
+              22.64716799999951,
+              32.78411199999937
+            ],
+            [
+              10.100164999999379,
+              9.42968299999984,
+              10.808146000000306,
+              11.210084999999708,
+              13.892099999999118,
+              16.755230000000665
+            ]
+          ],
+          "firstSamples": [
+            [
+              35.98368500000004,
+              22.441728000000694,
+              59.47565599999871
+            ],
+            [
+              14.0178420000002,
+              10.669616999999562,
+              10.912084000001414
+            ]
+          ],
+          "setSha256": "a27fc6b0247f435a1cb011348f1cba2ba7403ef1c6414f3a4923db60a6b229d7",
+          "orderContract": "unordered"
+        },
+        "between": {
+          "rows": 1149,
+          "queriesPerRound": 2,
+          "baselineMs": 110.94796250000002,
+          "candidateMs": 105.08799750000026,
+          "percentChange": -5.281723853198084,
+          "warmSamples": [
+            [
+              111.92017499999997,
+              109.97575000000006,
+              103.05436100000043,
+              99.34177799999998,
+              115.96884099999806,
+              122.24255900000026
+            ],
+            [
+              103.66499399999975,
+              124.7139889999994,
+              104.02009599999928,
+              97.3820969999997,
+              139.262936000001,
+              106.15589900000123
+            ]
+          ],
+          "firstSamples": [
+            [
+              105.24115499999994,
+              99.7447059999995,
+              106.57631600000059
+            ],
+            [
+              103.55406600000015,
+              100.20025799999985,
+              104.5365039999997
+            ]
+          ],
+          "setSha256": "24894c0da07bc001c0ed1310a3ab09f5146577f917878cda19e523b7854fea51",
+          "orderContract": "unordered"
+        },
+        "batchOutgoingCalls": {
+          "rows": 7543,
+          "queriesPerRound": 2,
+          "baselineMs": 22.024519000000282,
+          "candidateMs": 11.282528500000126,
+          "percentChange": -48.772872179410676,
+          "warmSamples": [
+            [
+              28.85123999999996,
+              21.85905099999991,
+              22.189987000000656,
+              18.387058000000252,
+              21.81096499999876,
+              23.869331000001694
+            ],
+            [
+              11.753183999999692,
+              9.702194999999847,
+              27.75852499999928,
+              29.15006899999935,
+              9.661385999999766,
+              10.81187300000056
+            ]
+          ],
+          "firstSamples": [
+            [
+              35.346600999999964,
+              18.05793200000062,
+              20.63156600000184
+            ],
+            [
+              13.282344999999623,
+              11.30772099999922,
+              11.819102999997995
+            ]
+          ],
+          "setSha256": "f823977bcc24badbc95a115f74b359d2f2b8c862c2f89590f9296b9b44d4d567",
+          "orderContract": "unordered"
+        },
+        "batchIncomingCalls": {
+          "rows": 7480,
+          "queriesPerRound": 2,
+          "baselineMs": 19.687547500000733,
+          "candidateMs": 11.340680999999677,
+          "percentChange": -42.396679931823634,
+          "warmSamples": [
+            [
+              47.72424600000022,
+              19.273260000000164,
+              22.337123999999676,
+              18.441861000001154,
+              20.1018350000013,
+              18.627911000001404
+            ],
+            [
+              9.83464499999991,
+              11.515994999999748,
+              23.75938000000042,
+              35.99586399999953,
+              11.165366999999605,
+              10.06731000000218
+            ]
+          ],
+          "firstSamples": [
+            [
+              28.908727999999883,
+              18.186555999999655,
+              18.81563499999902
+            ],
+            [
+              11.306908999999905,
+              24.86842699999943,
+              11.707995999999184
+            ]
+          ],
+          "setSha256": "cd18cd8889491184c02800526ec4778cb6f732e125b14cebd481220ac0489175",
+          "orderContract": "unordered"
+        },
+        "betweenCalls": {
+          "rows": 1139,
+          "queriesPerRound": 2,
+          "baselineMs": 106.63591099999985,
+          "candidateMs": 108.21084550000069,
+          "percentChange": 1.4769269425576992,
+          "warmSamples": [
+            [
+              102.94008499999973,
+              105.06960800000002,
+              106.15921699999944,
+              107.11260500000026,
+              111.01736300000084,
+              107.68601499999932
+            ],
+            [
+              109.74002500000006,
+              100.5482320000001,
+              109.63603800000055,
+              106.78565300000082,
+              104.18707800000084,
+              119.30920500000138
+            ]
+          ],
+          "firstSamples": [
+            [
+              105.32326999999987,
+              105.35052799999994,
+              112.86233700000048
+            ],
+            [
+              101.33842800000002,
+              156.61606699999993,
+              105.48009900000034
+            ]
+          ],
+          "setSha256": "ab3e14593182e55f339150f274815b9eab508aecac0309562f90794288d18cf0",
+          "orderContract": "unordered"
+        },
+        "batchOutgoingContains": {
+          "rows": 120,
+          "queriesPerRound": 2,
+          "baselineMs": 1.013811500000088,
+          "candidateMs": 0.8716465000006792,
+          "percentChange": -14.022823769447912,
+          "warmSamples": [
+            [
+              0.9430119999999533,
+              1.0516669999999522,
+              1.0902549999991606,
+              0.9502440000005663,
+              0.9759560000002239,
+              1.0712299999995594
+            ],
+            [
+              0.888212000000749,
+              0.944267000000309,
+              0.8107140000010986,
+              0.8550810000006095,
+              1.1071409999985917,
+              0.8391659999997501
+            ]
+          ],
+          "firstSamples": [
+            [
+              1.3449789999999666,
+              1.4645900000004985,
+              1.3451719999993657
+            ],
+            [
+              1.4055639999996856,
+              1.5474050000002535,
+              1.310116000000562
+            ]
+          ],
+          "setSha256": "b5389f66532ac82e6ebafdc37648ef41ef697cc0135ec1df476374a2e27a1060",
+          "orderContract": "unordered"
+        },
+        "batchIncomingContains": {
+          "rows": 129,
+          "queriesPerRound": 2,
+          "baselineMs": 1.0963155000005145,
+          "candidateMs": 0.902451999999812,
+          "percentChange": -17.683185178045147,
+          "warmSamples": [
+            [
+              1.2195100000001275,
+              1.1194090000001324,
+              1.3490550000005896,
+              0.9742309999992358,
+              0.9844790000006469,
+              1.0732220000008965
+            ],
+            [
+              0.9691050000001269,
+              0.8068490000005113,
+              0.9187969999993584,
+              0.8520549999993818,
+              1.0201990000005026,
+              0.8861070000002655
+            ]
+          ],
+          "firstSamples": [
+            [
+              1.1725879999999052,
+              1.7874170000004597,
+              1.1806539999997767
+            ],
+            [
+              1.021082999999635,
+              1.0153320000008534,
+              1.0829040000007808
+            ]
+          ],
+          "setSha256": "b5ea13b26588f9f9935f870e7335097cf552c8a1486a410368f92cf025252f61",
+          "orderContract": "unordered"
+        },
+        "betweenContains": {
+          "rows": 10,
+          "queriesPerRound": 2,
+          "baselineMs": 100.18684900000108,
+          "candidateMs": 106.51731750000022,
+          "percentChange": 6.318662142971543,
+          "warmSamples": [
+            [
+              96.81830400000035,
+              97.53496899999982,
+              100.50717700000041,
+              99.86652100000174,
+              103.0544349999982,
+              111.33845099999962
+            ],
+            [
+              111.58497500000021,
+              106.99639400000024,
+              110.21429499999886,
+              102.38693400000102,
+              106.0382410000002,
+              104.98165500000141
+            ]
+          ],
+          "firstSamples": [
+            [
+              95.63183899999967,
+              106.26299400000062,
+              121.24473600000056
+            ],
+            [
+              99.28950000000032,
+              103.32617899999968,
+              100.99006299999928
+            ]
+          ],
+          "setSha256": "004f7a88cfe18def3f12e7f50ad714a8ccc6e452a3b93fc7995e7615a0d1ec8d",
+          "orderContract": "unordered"
+        }
+      },
+      "validation": "Canonical reads and every batch result set matched on the same immutable fixture.",
+      "parameters": {
+        "nodes": 5000,
+        "baseEdges": 15000,
+        "synthEdges": 5000,
+        "files": 500,
+        "hubEdges": 4000,
+        "iterations": 1,
+        "changes": [
+          0
+        ],
+        "modes": [
+          "baseline"
+        ],
+        "probeCount": 64,
+        "batchSize": 500
+      },
+      "sampleModeOrder": [
+        "baseline",
+        "candidate"
+      ]
+    },
+    {
+      "filename": "publication-reads-bun-default-final.json",
+      "runtime": {
+        "node": "v26.3.0",
+        "bun": "1.4.5",
+        "sqlite": "3.54.1",
+        "arrayRowsSupported": true,
+        "arrayRow": [
+          1
+        ]
+      },
+      "fixture": "deliberately malformed base metadata every 11 rows",
+      "baselineRef": "654a4a0f757b40b504aebca94904471b8dd7d7bc",
+      "baselineQueriesSha256": "f592280e57820dd99a356ea3d6dd373eea64cfef930b5acea75d9c78e5ea758e",
+      "candidateQueriesSha256": "7d3815f8861f97d44faf9bf6538a93c6c24d3115444e33c8daf11f5b16e88549",
+      "probes": {
+        "outgoing": {
+          "rows": 20324,
+          "queriesPerRound": 64,
+          "baselineMs": 33.118065500001194,
+          "candidateMs": 32.51078100000268,
+          "percentChange": -1.83369557016696,
+          "warmSamples": [
+            [
+              24.151095000000026,
+              25.4181999999999,
+              37.82573599999614,
+              41.12206000000151,
+              33.03705599999921,
+              33.19907500000318
+            ],
+            [
+              28.609633000002304,
+              32.56752500000039,
+              48.54693499999985,
+              137.48451599999498,
+              27.819264999998268,
+              32.45403700000497
+            ]
+          ],
+          "firstSamples": [
+            [
+              28.88848499999996,
+              37.327556999999615,
+              36.46273199999814
+            ],
+            [
+              52.743175999999266,
+              30.592897000000903,
+              31.19279699999788
+            ]
+          ],
+          "setSha256": "37a4622ec65980809349aac2972e9b88b699df443a1c35f810305d5da5f16317",
+          "orderContract": "canonical",
+          "orderedControlSha256": "1179a4aea11e8f561ce56d594a03c3e3f110cca7c5f57dd8b1e6ae20df8d9210"
+        },
+        "incoming": {
+          "rows": 20287,
+          "queriesPerRound": 64,
+          "baselineMs": 35.61423549999972,
+          "candidateMs": 33.19770349999817,
+          "percentChange": -6.785297974461846,
+          "warmSamples": [
+            [
+              26.07176899999962,
+              27.795423999999855,
+              197.98310299999957,
+              34.29592199999843,
+              36.93254900000102,
+              38.6153179999983
+            ],
+            [
+              30.968357000000196,
+              36.845152999999755,
+              33.920993999999155,
+              32.474412999997185,
+              30.214651999995112,
+              35.873565000008966
+            ]
+          ],
+          "firstSamples": [
+            [
+              26.478522999999853,
+              39.63206200000786,
+              33.94760500000302
+            ],
+            [
+              33.223530000002484,
+              33.47117299999991,
+              32.039943000001585
+            ]
+          ],
+          "setSha256": "b265bb40d3882766b2ba58a6cff212a1870b01324039cb4ae37b11991cb2e033",
+          "orderContract": "canonical",
+          "orderedControlSha256": "f13abfc17035aa841b3b02a21e08df2df598f614b10ea0a9488244ae1fea599d"
+        },
+        "hubOutgoing": {
+          "rows": 2007,
+          "queriesPerRound": 1,
+          "baselineMs": 2.8054200000000264,
+          "candidateMs": 3.030318999999963,
+          "percentChange": 8.016589316392352,
+          "warmSamples": [
+            [
+              2.782328000000007,
+              2.5336530000000153,
+              2.828512000000046,
+              3.727358999999524,
+              2.6864070000010543,
+              6.528097999998863
+            ],
+            [
+              2.6171690000001036,
+              2.6745750000000044,
+              3.024703000000045,
+              3.9522729999998774,
+              3.0359349999998813,
+              4.420955999999933
+            ]
+          ],
+          "firstSamples": [
+            [
+              3.1573229999999626,
+              4.429399999999987,
+              2.7172540000010486
+            ],
+            [
+              2.811170999999831,
+              4.390334000000621,
+              3.387775999999576
+            ]
+          ],
+          "setSha256": "019661dc1255d4f373d2eb249e6df933962d4f6ce0db9fb5c6ce6c7f125c4ffa",
+          "orderContract": "canonical",
+          "orderedControlSha256": "b0b7dc6e9088ca210ab7ca7e215def21d5d28d9b412c6c397db2cd01ee27c11a"
+        },
+        "hubIncoming": {
+          "rows": 2004,
+          "queriesPerRound": 1,
+          "baselineMs": 2.9362220000000434,
+          "candidateMs": 2.6394689999992806,
+          "percentChange": -10.10662681502824,
+          "warmSamples": [
+            [
+              2.485791000000006,
+              2.911481999999978,
+              4.780819999999949,
+              2.9609620000001087,
+              3.078829999998561,
+              2.628419999999096
+            ],
+            [
+              2.311537000000044,
+              2.5494269999999233,
+              5.580488999999943,
+              2.602035999999316,
+              2.9972760000000562,
+              2.676901999999245
+            ]
+          ],
+          "firstSamples": [
+            [
+              2.745250999999996,
+              3.0399909999996453,
+              3.613507000000027
+            ],
+            [
+              2.6157960000000458,
+              2.766563000000133,
+              2.9667110000009416
+            ]
+          ],
+          "setSha256": "8d7a8d4380a72d942bbf82242a261b0afc62164f9b59304b9b53d407cc8e60fb",
+          "orderContract": "canonical",
+          "orderedControlSha256": "a5734f7787eadc1ed28a960d5c70a07e0198f020ca8b676121fe8690ed711fc8"
+        },
+        "batchOutgoing": {
+          "rows": 7663,
+          "queriesPerRound": 2,
+          "baselineMs": 16.726102000000083,
+          "candidateMs": 14.100099000000682,
+          "percentChange": -15.700029809691385,
+          "warmSamples": [
+            [
+              12.737858000000017,
+              17.109261999999944,
+              13.63242900000023,
+              16.34294200000022,
+              110.20393599999989,
+              39.60825699999805
+            ],
+            [
+              14.639517000000524,
+              11.695564999999988,
+              11.989258000000518,
+              15.025147999999717,
+              13.56068100000084,
+              16.343141999997897
+            ]
+          ],
+          "firstSamples": [
+            [
+              14.733187999999984,
+              17.163872999999512,
+              19.288448999999673
+            ],
+            [
+              15.243406999999934,
+              15.904453999999532,
+              12.697756000001391
+            ]
+          ],
+          "setSha256": "5067a1aff83282cf528297f740c3a956f6859f2024237cd6a7ba89d128c87be0",
+          "orderContract": "unordered"
+        },
+        "batchIncoming": {
+          "rows": 7609,
+          "queriesPerRound": 2,
+          "baselineMs": 14.391719999999964,
+          "candidateMs": 13.804677500000253,
+          "percentChange": -4.079029469720874,
+          "warmSamples": [
+            [
+              13.973052000000052,
+              13.545054999999934,
+              14.810387999999875,
+              13.721272000000681,
+              17.298314999998183,
+              19.13590000000113
+            ],
+            [
+              14.235928000000058,
+              11.35557100000051,
+              11.040777000000162,
+              13.373427000000447,
+              59.95371100000011,
+              15.11170200000015
+            ]
+          ],
+          "firstSamples": [
+            [
+              18.13298800000007,
+              16.19680100000096,
+              17.116800000001604
+            ],
+            [
+              11.660873000000265,
+              13.53497100000095,
+              13.18038499999966
+            ]
+          ],
+          "setSha256": "ffa655acd5fd406214fffda95977d97130d1a962878de5687512f2a280bb3729",
+          "orderContract": "unordered"
+        },
+        "between": {
+          "rows": 1149,
+          "queriesPerRound": 2,
+          "baselineMs": 114.37176349999993,
+          "candidateMs": 117.62192949999962,
+          "percentChange": 2.841755605175833,
+          "warmSamples": [
+            [
+              114.87534199999993,
+              113.86818499999993,
+              113.29238899999928,
+              111.41620599999987,
+              128.5087700000022,
+              147.02440300000126
+            ],
+            [
+              124.3976190000003,
+              122.27190400000063,
+              116.490992,
+              115.08371799999986,
+              115.42723299999852,
+              118.75286699999924
+            ]
+          ],
+          "firstSamples": [
+            [
+              125.75755200000003,
+              114.5422980000003,
+              123.57450999999855
+            ],
+            [
+              116.66842899999983,
+              113.09357499999987,
+              117.63944599999923
+            ]
+          ],
+          "setSha256": "38021ae79a999754b8865a83a157a314983dcb55e7585452c4953f0f1e3cc745",
+          "orderContract": "unordered"
+        },
+        "batchOutgoingCalls": {
+          "rows": 7543,
+          "queriesPerRound": 2,
+          "baselineMs": 13.313406000000668,
+          "candidateMs": 11.82238550000011,
+          "percentChange": -11.199391801019843,
+          "warmSamples": [
+            [
+              11.99611799999991,
+              10.76382999999987,
+              14.28777799999989,
+              12.45063300000129,
+              17.642493999999715,
+              14.176179000000047
+            ],
+            [
+              14.684254000000237,
+              10.855818000000454,
+              11.947113999999601,
+              11.547231000000465,
+              11.697657000000618,
+              13.455730999998195
+            ]
+          ],
+          "firstSamples": [
+            [
+              12.350033000000053,
+              12.021496000001207,
+              20.41494099999909
+            ],
+            [
+              12.052622999999585,
+              11.747112000000016,
+              12.593839999997726
+            ]
+          ],
+          "setSha256": "76ba593e8a1c7b060478414f4032b2679bcfbad264b0d89ca074137bc23c594c",
+          "orderContract": "unordered"
+        },
+        "batchIncomingCalls": {
+          "rows": 7480,
+          "queriesPerRound": 2,
+          "baselineMs": 14.075757500000691,
+          "candidateMs": 11.352666499999486,
+          "percentChange": -19.34596415149288,
+          "warmSamples": [
+            [
+              10.861916999999949,
+              9.636488999999983,
+              15.567841999999473,
+              14.204170999999405,
+              13.998120000000199,
+              14.153395000001183
+            ],
+            [
+              11.15192500000012,
+              12.216726000000108,
+              11.434771999999612,
+              10.927546999999322,
+              11.270560999999361,
+              12.989215999999942
+            ]
+          ],
+          "firstSamples": [
+            [
+              12.197423000000072,
+              15.492326999999932,
+              13.459337000000232
+            ],
+            [
+              10.973226000000068,
+              10.291025999999874,
+              13.43762500000048
+            ]
+          ],
+          "setSha256": "304ccd16418c6399c8df642a759df069eef695488a03058cb9ea34ad49703fc4",
+          "orderContract": "unordered"
+        },
+        "betweenCalls": {
+          "rows": 1139,
+          "queriesPerRound": 2,
+          "baselineMs": 118.70938950000027,
+          "candidateMs": 119.619913,
+          "percentChange": 0.7670189391376869,
+          "warmSamples": [
+            [
+              119.58754299999987,
+              119.23338899999999,
+              115.53776099999959,
+              114.85474900000008,
+              125.05192999999963,
+              118.18539000000055
+            ],
+            [
+              140.5909719999995,
+              116.30275699999993,
+              120.21092500000032,
+              119.02890099999968,
+              118.20586100000037,
+              120.32607200000166
+            ]
+          ],
+          "firstSamples": [
+            [
+              119.91887400000019,
+              116.1861600000002,
+              118.80414399999972
+            ],
+            [
+              147.2578800000001,
+              118.94743699999981,
+              120.76684899999964
+            ]
+          ],
+          "setSha256": "42fb2ffc059bbd17e50689c81e373935568636fab1cd58581d46b9b5753b7bc9",
+          "orderContract": "unordered"
+        },
+        "batchOutgoingContains": {
+          "rows": 120,
+          "queriesPerRound": 2,
+          "baselineMs": 0.93974500000013,
+          "candidateMs": 0.974996499999861,
+          "percentChange": 3.7511771810146533,
+          "warmSamples": [
+            [
+              0.8486299999999574,
+              0.871925999999803,
+              0.9488139999994019,
+              0.930676000000858,
+              1.190056999999797,
+              1.043735999999626
+            ],
+            [
+              0.9417519999997239,
+              0.9733490000003258,
+              0.950224000000162,
+              0.9766439999993963,
+              1.2175590000006196,
+              1.0688840000002529
+            ]
+          ],
+          "firstSamples": [
+            [
+              1.5089159999997719,
+              1.3969299999998839,
+              1.51781199999823
+            ],
+            [
+              1.4281049999999595,
+              1.540683999999601,
+              1.5477179999998043
+            ]
+          ],
+          "setSha256": "b5389f66532ac82e6ebafdc37648ef41ef697cc0135ec1df476374a2e27a1060",
+          "orderContract": "unordered"
+        },
+        "batchIncomingContains": {
+          "rows": 129,
+          "queriesPerRound": 2,
+          "baselineMs": 1.1144480000007206,
+          "candidateMs": 1.6318584999999075,
+          "percentChange": 46.427513890181714,
+          "warmSamples": [
+            [
+              1.2067600000000311,
+              0.9220809999999346,
+              0.9111960000009276,
+              1.1962670000002618,
+              2.352182000000539,
+              1.0326290000011795
+            ],
+            [
+              0.9129270000003089,
+              2.209081999999853,
+              2.244014999999308,
+              1.122983999999633,
+              0.9644459999999526,
+              2.140733000000182
+            ]
+          ],
+          "firstSamples": [
+            [
+              1.0480810000001384,
+              1.1036770000000615,
+              1.0495850000006612
+            ],
+            [
+              1.0681629999999132,
+              1.1695550000004005,
+              1.190588999999818
+            ]
+          ],
+          "setSha256": "b5ea13b26588f9f9935f870e7335097cf552c8a1486a410368f92cf025252f61",
+          "orderContract": "unordered"
+        },
+        "betweenContains": {
+          "rows": 10,
+          "queriesPerRound": 2,
+          "baselineMs": 115.93544049999991,
+          "candidateMs": 114.69016350000084,
+          "percentChange": -1.074112449677611,
+          "warmSamples": [
+            [
+              117.20942500000001,
+              157.400122,
+              113.91960600000039,
+              114.3356960000001,
+              122.5804479999988,
+              114.66145599999982
+            ],
+            [
+              112.96075599999995,
+              113.69862799999964,
+              115.66718899999887,
+              114.49756400000024,
+              114.88276300000143,
+              115.02990499999942
+            ]
+          ],
+          "firstSamples": [
+            [
+              117.7638009999996,
+              111.55983300000025,
+              133.30994100000134
+            ],
+            [
+              116.35123999999996,
+              116.09194899999966,
+              114.78887000000032
+            ]
+          ],
+          "setSha256": "004f7a88cfe18def3f12e7f50ad714a8ccc6e452a3b93fc7995e7615a0d1ec8d",
+          "orderContract": "unordered"
+        }
+      },
+      "validation": "Canonical reads and every batch result set matched on the same immutable fixture.",
+      "parameters": {
+        "nodes": 5000,
+        "baseEdges": 15000,
+        "synthEdges": 5000,
+        "files": 500,
+        "hubEdges": 4000,
+        "iterations": 1,
+        "changes": [
+          0
+        ],
+        "modes": [
+          "baseline"
+        ],
+        "probeCount": 64,
+        "batchSize": 500
+      },
+      "sampleModeOrder": [
+        "baseline",
+        "candidate"
+      ]
+    },
+    {
+      "filename": "publication-reads-bun-valid-final.json",
+      "runtime": {
+        "node": "v26.3.0",
+        "bun": "1.4.5",
+        "sqlite": "3.54.1",
+        "arrayRowsSupported": true,
+        "arrayRow": [
+          1
+        ]
+      },
+      "fixture": "all valid metadata",
+      "baselineRef": "654a4a0f757b40b504aebca94904471b8dd7d7bc",
+      "baselineQueriesSha256": "f592280e57820dd99a356ea3d6dd373eea64cfef930b5acea75d9c78e5ea758e",
+      "candidateQueriesSha256": "7d3815f8861f97d44faf9bf6538a93c6c24d3115444e33c8daf11f5b16e88549",
+      "probes": {
+        "outgoing": {
+          "rows": 20324,
+          "queriesPerRound": 64,
+          "baselineMs": 34.432064000003265,
+          "candidateMs": 34.820409999998446,
+          "percentChange": 1.127861518830664,
+          "warmSamples": [
+            [
+              24.412909999999954,
+              33.11415199999999,
+              33.714860000000044,
+              38.019593000000896,
+              35.14926800000649,
+              36.51466399999663
+            ],
+            [
+              22.88304299999936,
+              22.938676000000214,
+              33.07786899999883,
+              36.562950999998066,
+              39.49814800000058,
+              36.99357799999234
+            ]
+          ],
+          "firstSamples": [
+            [
+              43.30188799999996,
+              32.73324100000082,
+              40.1138060000103
+            ],
+            [
+              28.874039000000266,
+              31.889552000000094,
+              43.324256000003516
+            ]
+          ],
+          "setSha256": "dcd4036f4a2f23c21efd2d91d86da30ffaf52e0f83a6464a3e5457de1f63152c",
+          "orderContract": "canonical",
+          "orderedControlSha256": "a9a0a0b41f45cac9615f08aa3e74b59d1dc113fbbfc5ef0a8d1bab179f4face9"
+        },
+        "incoming": {
+          "rows": 20287,
+          "queriesPerRound": 64,
+          "baselineMs": 32.65979199999856,
+          "candidateMs": 38.75915800000075,
+          "percentChange": 18.67545880268453,
+          "warmSamples": [
+            [
+              26.598691999999915,
+              23.910558999999864,
+              35.51353399999698,
+              36.51828999999543,
+              33.594026000002486,
+              31.725557999994635
+            ],
+            [
+              28.067102000000887,
+              29.601835999998002,
+              38.14830399999755,
+              39.37001200000395,
+              48.17881999999918,
+              43.4736840000005
+            ]
+          ],
+          "firstSamples": [
+            [
+              30.12308699999994,
+              35.84400200000255,
+              33.32284900000377
+            ],
+            [
+              26.420662000002267,
+              36.268839999997,
+              41.36109200000101
+            ]
+          ],
+          "setSha256": "5faa47e5ebd02dc324aa7b186f82cedde747d84ffbd0c4f292fad0c66002a41d",
+          "orderContract": "canonical",
+          "orderedControlSha256": "a134780a274ff9a67edb827f5b0047bbb19b315c2ad0880754ccc0ceaa02602a"
+        },
+        "hubOutgoing": {
+          "rows": 2007,
+          "queriesPerRound": 1,
+          "baselineMs": 3.5069235000000845,
+          "candidateMs": 2.7911560000002282,
+          "percentChange": -20.410125855321304,
+          "warmSamples": [
+            [
+              4.200147000000015,
+              2.299079000000006,
+              4.806074000000081,
+              2.814487999999983,
+              3.024575999999797,
+              3.9892710000003717
+            ],
+            [
+              2.3269709999999577,
+              2.231496999999763,
+              4.675844999999754,
+              3.005084000000352,
+              2.5772280000001047,
+              3.3149929999999586
+            ]
+          ],
+          "firstSamples": [
+            [
+              2.375224000000003,
+              2.959856999999829,
+              4.252026999998634
+            ],
+            [
+              2.531970000000001,
+              3.2929990000002363,
+              4.4035339999991265
+            ]
+          ],
+          "setSha256": "19caf50b2d7b432ea172442a82cc21c54a8dddba652a97552a2be7efd951af1d",
+          "orderContract": "canonical",
+          "orderedControlSha256": "5f2357a0f7a79bd4e26bd516fcbeb80f920b2496d06d773772cf495952b50ca2"
+        },
+        "hubIncoming": {
+          "rows": 2004,
+          "queriesPerRound": 1,
+          "baselineMs": 2.7990100000001803,
+          "candidateMs": 2.8181179999996857,
+          "percentChange": 0.6826699439982153,
+          "warmSamples": [
+            [
+              1.9832320000000436,
+              1.985194999999976,
+              2.8892409999998563,
+              4.83654099999967,
+              4.407211999998253,
+              2.7087790000005043
+            ],
+            [
+              2.4955549999999675,
+              2.306890000000294,
+              2.9302419999994527,
+              3.0101519999998345,
+              4.423785000000862,
+              2.7059939999999187
+            ]
+          ],
+          "firstSamples": [
+            [
+              3.2565529999999967,
+              2.959777000000031,
+              2.8984740000014426
+            ],
+            [
+              2.352538999999979,
+              3.373450000000048,
+              3.1122159999995347
+            ]
+          ],
+          "setSha256": "da1582aedfd6887221155b9978c56f104ffde06e90899eefb50530ecb8034eb4",
+          "orderContract": "canonical",
+          "orderedControlSha256": "5beb3d8d3dbc0fe613001ef4be5b37f14ea953b686ce6fa22988c972cd4c6d2e"
+        },
+        "batchOutgoing": {
+          "rows": 7663,
+          "queriesPerRound": 2,
+          "baselineMs": 14.485157499999787,
+          "candidateMs": 13.37539649999917,
+          "percentChange": -7.661366471166319,
+          "warmSamples": [
+            [
+              12.81581600000004,
+              12.023030000000063,
+              15.335275000000365,
+              13.635039999999208,
+              16.079059000001507,
+              17.807097999999314
+            ],
+            [
+              12.411827000000358,
+              11.466590999999426,
+              13.835866000000351,
+              16.19447500000024,
+              12.914926999997988,
+              16.762711999999738
+            ]
+          ],
+          "firstSamples": [
+            [
+              12.449643999999978,
+              12.809244000000035,
+              15.239832000001115
+            ],
+            [
+              13.74672099999998,
+              14.821412999999666,
+              14.741011999998591
+            ]
+          ],
+          "setSha256": "dab78544334b54bf56e9218f5911cfb74d2591ce19a676b55d5ea90e885cfc22",
+          "orderContract": "unordered"
+        },
+        "batchIncoming": {
+          "rows": 7609,
+          "queriesPerRound": 2,
+          "baselineMs": 12.87349099999983,
+          "candidateMs": 13.218113500000072,
+          "percentChange": 2.676993365670932,
+          "warmSamples": [
+            [
+              11.473080000000095,
+              12.63267099999996,
+              14.245691999999508,
+              12.934292999999343,
+              12.812689000000319,
+              15.081072000000859
+            ],
+            [
+              10.772574000000077,
+              13.315380000000005,
+              13.12084700000014,
+              14.182968999999503,
+              10.874238000000332,
+              14.337022999998226
+            ]
+          ],
+          "firstSamples": [
+            [
+              12.846172000000024,
+              15.98296400000072,
+              14.151980000000549
+            ],
+            [
+              13.658788000000186,
+              14.043647999999848,
+              13.096581000001606
+            ]
+          ],
+          "setSha256": "a27fc6b0247f435a1cb011348f1cba2ba7403ef1c6414f3a4923db60a6b229d7",
+          "orderContract": "unordered"
+        },
+        "between": {
+          "rows": 1149,
+          "queriesPerRound": 2,
+          "baselineMs": 118.23544350000088,
+          "candidateMs": 118.6887905000001,
+          "percentChange": 0.38342732650993305,
+          "warmSamples": [
+            [
+              259.9456060000002,
+              120.86943800000017,
+              114.77790100000038,
+              113.560923,
+              115.6014490000016,
+              121.0992669999996
+            ],
+            [
+              114.61648399999967,
+              209.07077200000003,
+              114.09978399999909,
+              113.41185700000005,
+              123.35651699999835,
+              122.76109700000052
+            ]
+          ],
+          "firstSamples": [
+            [
+              182.85780099999988,
+              117.93571599999996,
+              128.0336470000002
+            ],
+            [
+              113.74907500000018,
+              115.9906860000001,
+              118.54161100000238
+            ]
+          ],
+          "setSha256": "24894c0da07bc001c0ed1310a3ab09f5146577f917878cda19e523b7854fea51",
+          "orderContract": "unordered"
+        },
+        "batchOutgoingCalls": {
+          "rows": 7543,
+          "queriesPerRound": 2,
+          "baselineMs": 14.270871000000056,
+          "candidateMs": 12.74991749999981,
+          "percentChange": -10.657748220134843,
+          "warmSamples": [
+            [
+              16.820108000000346,
+              12.933264000000008,
+              12.40828699999929,
+              15.608478000000105,
+              12.375247999998464,
+              16.23757800000203
+            ],
+            [
+              14.37698199999977,
+              11.906645000000026,
+              13.127827999999681,
+              12.37200699999994,
+              15.259212999999363,
+              12.258796000000075
+            ]
+          ],
+          "firstSamples": [
+            [
+              28.298687999999856,
+              15.25714700000026,
+              13.228305999999066
+            ],
+            [
+              53.0617000000002,
+              14.633468000000903,
+              20.12616699999853
+            ]
+          ],
+          "setSha256": "f823977bcc24badbc95a115f74b359d2f2b8c862c2f89590f9296b9b44d4d567",
+          "orderContract": "unordered"
+        },
+        "batchIncomingCalls": {
+          "rows": 7480,
+          "queriesPerRound": 2,
+          "baselineMs": 14.502735499999744,
+          "candidateMs": 13.626209500000186,
+          "percentChange": -6.0438666898363635,
+          "warmSamples": [
+            [
+              12.03818299999989,
+              14.257771999999932,
+              14.747698999999557,
+              15.573746000000028,
+              13.226553999997122,
+              20.575635000001057
+            ],
+            [
+              10.20699999999988,
+              9.731181999999535,
+              130.67609899999934,
+              41.86648799999875,
+              13.690275999999358,
+              13.562143000001015
+            ]
+          ],
+          "firstSamples": [
+            [
+              11.797599999999875,
+              14.193833000000268,
+              19.762769999999364
+            ],
+            [
+              13.457425000000057,
+              15.856574999999793,
+              10.847466999999597
+            ]
+          ],
+          "setSha256": "cd18cd8889491184c02800526ec4778cb6f732e125b14cebd481220ac0489175",
+          "orderContract": "unordered"
+        },
+        "betweenCalls": {
+          "rows": 1139,
+          "queriesPerRound": 2,
+          "baselineMs": 137.93682549999994,
+          "candidateMs": 121.85670949999985,
+          "percentChange": -11.657594657345582,
+          "warmSamples": [
+            [
+              120.29901699999982,
+              115.43903399999999,
+              274.14611500000046,
+              122.16998799999965,
+              346.95655500000066,
+              153.70366300000023
+            ],
+            [
+              115.33499700000039,
+              114.2406860000001,
+              126.14096199999949,
+              117.57245700000021,
+              151.033661999998,
+              135.80146400000012
+            ]
+          ],
+          "firstSamples": [
+            [
+              118.11562300000014,
+              167.38347599999906,
+              127.7450119999994
+            ],
+            [
+              114.58725999999933,
+              141.15000800000053,
+              131.0059140000012
+            ]
+          ],
+          "setSha256": "ab3e14593182e55f339150f274815b9eab508aecac0309562f90794288d18cf0",
+          "orderContract": "unordered"
+        },
+        "batchOutgoingContains": {
+          "rows": 120,
+          "queriesPerRound": 2,
+          "baselineMs": 1.4729984999994485,
+          "candidateMs": 1.3413785000009284,
+          "percentChange": -8.935514869741512,
+          "warmSamples": [
+            [
+              0.9839750000001004,
+              1.135534000000007,
+              1.4559079999999085,
+              1.543188999999984,
+              1.6181120000001101,
+              1.4900889999989886
+            ],
+            [
+              1.089744000000337,
+              0.9812400000005255,
+              0.8982359999999971,
+              2.549178000000211,
+              1.8815990000002785,
+              1.5930130000015197
+            ]
+          ],
+          "firstSamples": [
+            [
+              2.8940869999998995,
+              2.6644820000001346,
+              7.097483999999895
+            ],
+            [
+              1.3092459999998027,
+              1.429136999999173,
+              2.5845990000016172
+            ]
+          ],
+          "setSha256": "b5389f66532ac82e6ebafdc37648ef41ef697cc0135ec1df476374a2e27a1060",
+          "orderContract": "unordered"
+        },
+        "batchIncomingContains": {
+          "rows": 129,
+          "queriesPerRound": 2,
+          "baselineMs": 1.3987710000001243,
+          "candidateMs": 0.8866134999998394,
+          "percentChange": -36.61482115372991,
+          "warmSamples": [
+            [
+              1.2742319999999836,
+              1.044635999999855,
+              1.6771010000002207,
+              1.5001150000007328,
+              1.3678839999993215,
+              1.4296580000009271
+            ],
+            [
+              0.8856070000001637,
+              0.8876199999995151,
+              0.8645360000009532,
+              0.8649359999999433,
+              1.8255229999995208,
+              1.9097010000004957
+            ]
+          ],
+          "firstSamples": [
+            [
+              1.3034460000001218,
+              2.120300999999017,
+              1.661338000001706
+            ],
+            [
+              1.3223649999999907,
+              1.1575769999999466,
+              1.7280269999992015
+            ]
+          ],
+          "setSha256": "b5ea13b26588f9f9935f870e7335097cf552c8a1486a410368f92cf025252f61",
+          "orderContract": "unordered"
+        },
+        "betweenContains": {
+          "rows": 10,
+          "queriesPerRound": 2,
+          "baselineMs": 120.66647299999886,
+          "candidateMs": 114.67290949999983,
+          "percentChange": -4.967049546562185,
+          "warmSamples": [
+            [
+              111.74571200000014,
+              134.5916709999999,
+              111.78401200000098,
+              111.91380799999843,
+              129.4191379999993,
+              133.2624330000017
+            ],
+            [
+              112.15649200000007,
+              114.60577599999988,
+              114.74004299999979,
+              112.95494899999994,
+              147.9127380000009,
+              119.22162700000081
+            ]
+          ],
+          "firstSamples": [
+            [
+              113.07826399999999,
+              114.4300860000003,
+              122.961913000001
+            ],
+            [
+              112.73777799999971,
+              115.89767099999972,
+              120.3073570000015
+            ]
+          ],
+          "setSha256": "004f7a88cfe18def3f12e7f50ad714a8ccc6e452a3b93fc7995e7615a0d1ec8d",
+          "orderContract": "unordered"
+        }
+      },
+      "validation": "Canonical reads and every batch result set matched on the same immutable fixture.",
+      "parameters": {
+        "nodes": 5000,
+        "baseEdges": 15000,
+        "synthEdges": 5000,
+        "files": 500,
+        "hubEdges": 4000,
+        "iterations": 1,
+        "changes": [
+          0
+        ],
+        "modes": [
+          "baseline"
+        ],
+        "probeCount": 64,
+        "batchSize": 500
+      },
+      "sampleModeOrder": [
+        "baseline",
+        "candidate"
+      ]
+    }
+  ],
+  "bunPublication": {
+    "filename": "publication-bun-final-parity.json",
+    "cases": 9,
+    "candidateStageSha256": "fa4ce2c28461a15f00273869943a40f7924176d5fe96d7a5d6b60428ac7813cf",
+    "validation": "All compared logical edge/input hashes and canonical/set read probes matched.",
+    "runtime": {
+      "bun": "1.4.5",
+      "sqlite": "3.54.1"
+    },
+    "parameters": {
+      "nodes": 1000,
+      "baseEdges": 3000,
+      "synthEdges": 1000,
+      "files": 100,
+      "hubEdges": 400,
+      "malformedEvery": 11,
+      "iterations": 1,
+      "changes": [
+        0,
+        1,
+        100
+      ],
+      "modes": [
+        "baseline",
+        "candidate",
+        "candidate-progress"
+      ],
+      "probeCount": 4,
+      "batchSize": 100
+    },
+    "logicalResultsByPercentChanged": {
+      "0": {
+        "edges": {
+          "count": 4000,
+          "sha256": "48c5e57e67d3208dd556d54ca99d96d092750c0638c2060812b51a17ba5b558c"
+        },
+        "base": {
+          "count": 3000,
+          "sha256": "9c2c538d57c7648d8fd6571a984d98e353e73c960598f2cdf1553efd65d2714d"
+        },
+        "inputs": {
+          "count": 50,
+          "sha256": "e2bf821d52f7129f6a6c5d7bee07c1573f07974cf3a4ecdecc50cea4fb524e10"
+        }
+      },
+      "1": {
+        "edges": {
+          "count": 3997,
+          "sha256": "d03e6c7e168e7562adabd951bbdd6e14d53dff3c491023c55ca7285d3b4b678f"
+        },
+        "base": {
+          "count": 3000,
+          "sha256": "9c2c538d57c7648d8fd6571a984d98e353e73c960598f2cdf1553efd65d2714d"
+        },
+        "inputs": {
+          "count": 50,
+          "sha256": "e2bf821d52f7129f6a6c5d7bee07c1573f07974cf3a4ecdecc50cea4fb524e10"
+        }
+      },
+      "100": {
+        "edges": {
+          "count": 3667,
+          "sha256": "3f84f56df6a2f083dd9971f3c42568e2198f09674cc6e94cb99ae8d39d6409e0"
+        },
+        "base": {
+          "count": 3000,
+          "sha256": "9c2c538d57c7648d8fd6571a984d98e353e73c960598f2cdf1553efd65d2714d"
+        },
+        "inputs": {
+          "count": 50,
+          "sha256": "22a0a3382253a3a359ecd78f5112655d3983b647406db07b042e9bad9456c419"
+        }
+      }
+    },
+    "observations": [
+      {
+        "mode": "baseline",
+        "percent": 0,
+        "milliseconds": 18.317964999999987,
+        "walBytes": 1248392,
+        "mainMutations": {
+          "edgesDeleted": 1000,
+          "edgesInserted": 1000,
+          "inputRowsChanged": 100
+        }
+      },
+      {
+        "mode": "candidate",
+        "percent": 0,
+        "milliseconds": 7.147661000000028,
+        "walBytes": 0,
+        "mainMutations": {
+          "edgesDeleted": 0,
+          "edgesInserted": 0,
+          "inputRowsChanged": 0
+        }
+      },
+      {
+        "mode": "candidate-progress",
+        "percent": 0,
+        "milliseconds": 3.009443000000033,
+        "walBytes": 0,
+        "mainMutations": {
+          "edgesDeleted": 0,
+          "edgesInserted": 0,
+          "inputRowsChanged": 0
+        }
+      },
+      {
+        "mode": "baseline",
+        "percent": 1,
+        "milliseconds": 13.660563999999908,
+        "walBytes": 1248392,
+        "mainMutations": {
+          "edgesDeleted": 1000,
+          "edgesInserted": 997,
+          "inputRowsChanged": 100
+        }
+      },
+      {
+        "mode": "candidate",
+        "percent": 1,
+        "milliseconds": 2.81282699999997,
+        "walBytes": 152472,
+        "mainMutations": {
+          "edgesDeleted": 10,
+          "edgesInserted": 7,
+          "inputRowsChanged": 0
+        }
+      },
+      {
+        "mode": "candidate-progress",
+        "percent": 1,
+        "milliseconds": 3.989753999999948,
+        "walBytes": 152472,
+        "mainMutations": {
+          "edgesDeleted": 10,
+          "edgesInserted": 7,
+          "inputRowsChanged": 0
+        }
+      },
+      {
+        "mode": "baseline",
+        "percent": 100,
+        "milliseconds": 14.577048000000104,
+        "walBytes": 1231912,
+        "mainMutations": {
+          "edgesDeleted": 1000,
+          "edgesInserted": 667,
+          "inputRowsChanged": 100
+        }
+      },
+      {
+        "mode": "candidate",
+        "percent": 100,
+        "milliseconds": 11.47189000000003,
+        "walBytes": 1231912,
+        "mainMutations": {
+          "edgesDeleted": 1000,
+          "edgesInserted": 667,
+          "inputRowsChanged": 100
+        }
+      },
+      {
+        "mode": "candidate-progress",
+        "percent": 100,
+        "milliseconds": 10.111085999999887,
+        "walBytes": 1231912,
+        "mainMutations": {
+          "edgesDeleted": 1000,
+          "edgesInserted": 667,
+          "inputRowsChanged": 100
+        }
+      }
+    ]
+  },
+  "orderedBun": {
+    "runtime": {
+      "node": "v26.3.0",
+      "bun": "1.4.5"
+    },
+    "blobSmoke": {
+      "rows": 3,
+      "nativeTypes": [
+        "Uint8Array",
+        "Uint8Array",
+        "Uint8Array"
+      ],
+      "decodedMetadata": [
+        null,
+        55,
+        null
+      ],
+      "validation": "Default and ordered source/target batches plus between preserve the existing single-reader behavior for actual SQLite BLOB values."
+    },
+    "baselineRef": "654a4a0f757b40b504aebca94904471b8dd7d7bc",
+    "baselineStageSourceSha256": "5b32e462027ab80e15814a8eb2c24e9b65a705d7bcf1b93bedabe92a494cd733",
+    "candidateQueriesSha256": "7d3815f8861f97d44faf9bf6538a93c6c24d3115444e33c8daf11f5b16e88549",
+    "summaries": [
+      {
+        "mode": "fullReplacement",
+        "unchangedEdgeId": 1011,
+        "answerDigest": "fd4a2e75147404cfe748a3351c8c18831ee66ab3e524f0cdd773c881b94b1f3e",
+        "rows": 12,
+        "progressStages": []
+      },
+      {
+        "mode": "differential",
+        "unchangedEdgeId": 1,
+        "answerDigest": "fd4a2e75147404cfe748a3351c8c18831ee66ab3e524f0cdd773c881b94b1f3e",
+        "rows": 12,
+        "progressStages": [
+          "waiting",
+          "preparing",
+          "comparing",
+          "inserting",
+          "inputs",
+          "committing",
+          "checkpointing",
+          "complete"
+        ]
+      }
+    ],
+    "validation": "Actual ordered APIs agree with independent UTF-8/ownership/coordinate oracle before and after publication; differential and full replacement answers match despite different physical row IDs."
+  },
+  "validation": {
+    "focusedTests": {
+      "status": "passed",
+      "runner": "Vitest 4.1.12",
+      "filesPassed": 28,
+      "testsPassed": 520,
+      "testsSkipped": 1,
+      "testsTotal": 521,
+      "durationSeconds": 71.52,
+      "skipExplanation": "One existing self-index test was conditionally skipped; it was not newly disabled by this change.",
+      "reportedSummary": [
+        "Test Files 28 passed (28)",
+        "Tests 520 passed | 1 skipped (521)",
+        "Duration 71.52s"
+      ]
+    },
+    "buildAndAssets": {
+      "status": "passed",
+      "engineBuild": "passed",
+      "viewerBuild": "passed",
+      "assetCheck": "passed",
+      "viewerReferencedAssets": 2,
+      "wasmGrammars": 29,
+      "engineIntact": true
+    },
+    "fullRegressionGate": {
+      "status": "passed",
+      "command": "node scripts/regression/gate.mjs dist",
+      "exitCode": 0,
+      "projects": 172,
+      "growthCases": 171,
+      "minutes": 13.6,
+      "result": "PASS: 172 projects, 171 growth cases, 13.6 minutes",
+      "checks": [
+        "graph hashes",
+        "indexing-time budgets",
+        "file-size growth",
+        "named definitions in answers"
+      ],
+      "expectedFile": "scripts/regression/expected.json",
+      "expectedSha256": "2d30c71aae3da1e283d90a7cd6382d100abced82693c0cfb594fc539ed979ed7",
+      "expectationsModified": false
+    }
+  },
+  "qualifications": [
+    "Controlled warm local fixtures, not a 20 GB/100M-record production benchmark.",
+    "Read figures are medians of six warm observations across three alternating paired repetitions. All first and warm read observations are embedded in this record; publication results contain every timed publication sample.",
+    "Default source/target batches preserve the historical unordered API and are checked for exact set parity; ordered consumer convergence is checked separately by the independent Bun oracle and product tests.",
+    "The malformed-metadata fixture and the all-valid fixture are separately labeled; their production frequencies are not inferred.",
+    "Unchanged read controls fluctuate, especially on Bun. Small percentage shifts are not a reliable product regression finding.",
+    "A fully changed publish can write slightly more WAL; reduced writes/WAL are strongest for no-op and sparse changes.",
+    "Final query read timings and Bun ordered/BLOB smoke use the final typeof guard build. Publication measurements use the identical final synthesis-stage build; their string-only read probes were run before that later rare-type guard.",
+    "Publication diagnostic-read timings are omitted because final read comparisons supersede them; their exact logical graph/input equality checks remain recorded.",
+    "The bounded publisher buffers and SQLite cache suggestions do not establish an 8–16 GB whole-process limit; production-scale peak RSS and cold/concurrent I/O remain unmeasured."
+  ],
+  "readQueryPlanShapes": {
+    "description": "Shapes omit actual ID parameter arrays and abbreviate repeated positional placeholders. All six predicate/parameter-count/plan-detail combinations match across baseline and candidate, in every repetition of all four final read comparisons.",
+    "shapes": [
+      {
+        "id": "outgoing",
+        "baselineSqlShape": "SELECT * FROM edges WHERE source IN (<500 positional parameters>)",
+        "candidateSqlShape": "SELECT source, target, kind, metadata, line, col, provenance FROM edges WHERE source IN (<500 positional parameters>)",
+        "parameterCount": 500,
+        "explainQueryPlanDetails": [
+          "SEARCH edges USING INDEX idx_edges_identity (source=?)"
+        ]
+      },
+      {
+        "id": "incoming",
+        "baselineSqlShape": "SELECT * FROM edges WHERE target IN (<500 positional parameters>)",
+        "candidateSqlShape": "SELECT source, target, kind, metadata, line, col, provenance FROM edges WHERE target IN (<500 positional parameters>)",
+        "parameterCount": 500,
+        "explainQueryPlanDetails": [
+          "SEARCH edges USING INDEX idx_edges_target_kind (target=?)"
+        ]
+      },
+      {
+        "id": "between",
+        "baselineSqlShape": "SELECT * FROM edges WHERE source IN (SELECT value FROM json_each(?)) AND target IN (SELECT value FROM json_each(?))",
+        "candidateSqlShape": "SELECT source, target, kind, metadata, line, col, provenance FROM edges WHERE source IN (SELECT value FROM json_each(?)) AND target IN (SELECT value FROM json_each(?))",
+        "parameterCount": 2,
+        "explainQueryPlanDetails": [
+          "SEARCH edges USING INDEX idx_edges_identity (source=? AND target=?)",
+          "LIST SUBQUERY 1",
+          "SCAN json_each VIRTUAL TABLE INDEX 1:",
+          "LIST SUBQUERY 2",
+          "SCAN json_each VIRTUAL TABLE INDEX 1:"
+        ]
+      },
+      {
+        "id": "outgoing-kinds",
+        "baselineSqlShape": "SELECT * FROM edges WHERE source IN (<500 positional parameters>) AND kind IN (?)",
+        "candidateSqlShape": "SELECT source, target, kind, metadata, line, col, provenance FROM edges WHERE source IN (<500 positional parameters>) AND kind IN (?)",
+        "parameterCount": 501,
+        "explainQueryPlanDetails": [
+          "SEARCH edges USING INDEX idx_edges_source_kind (source=? AND kind=?)"
+        ]
+      },
+      {
+        "id": "incoming-kinds",
+        "baselineSqlShape": "SELECT * FROM edges WHERE target IN (<500 positional parameters>) AND kind IN (?)",
+        "candidateSqlShape": "SELECT source, target, kind, metadata, line, col, provenance FROM edges WHERE target IN (<500 positional parameters>) AND kind IN (?)",
+        "parameterCount": 501,
+        "explainQueryPlanDetails": [
+          "SEARCH edges USING INDEX idx_edges_target_kind (target=? AND kind=?)"
+        ]
+      },
+      {
+        "id": "between-kinds",
+        "baselineSqlShape": "SELECT * FROM edges WHERE source IN (SELECT value FROM json_each(?)) AND target IN (SELECT value FROM json_each(?)) AND kind IN (?)",
+        "candidateSqlShape": "SELECT source, target, kind, metadata, line, col, provenance FROM edges WHERE source IN (SELECT value FROM json_each(?)) AND target IN (SELECT value FROM json_each(?)) AND kind IN (?)",
+        "parameterCount": 3,
+        "explainQueryPlanDetails": [
+          "SEARCH edges USING INDEX idx_edges_identity (source=? AND target=? AND kind=?)",
+          "LIST SUBQUERY 1",
+          "SCAN json_each VIRTUAL TABLE INDEX 1:",
+          "LIST SUBQUERY 2",
+          "SCAN json_each VIRTUAL TABLE INDEX 1:"
+        ]
+      }
+    ]
+  }
+}

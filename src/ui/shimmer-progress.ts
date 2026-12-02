@@ -24,6 +24,12 @@ export interface IndexProgress {
   current: number;
   total: number;
   readonly detail?: string;
+  readonly completed?: boolean;
+}
+
+interface PhaseSummary extends ShimmerSnapshot {
+  /** A completed row stage is not necessarily a committed publication. */
+  publicationComplete?: boolean;
 }
 
 export interface ShimmerProgress {
@@ -32,8 +38,13 @@ export interface ShimmerProgress {
   stop: () => Promise<void>;
 }
 
-function linkingDetail(progress: IndexProgress): string | undefined {
-  return progress.phase === 'linking' ? progress.detail?.trim() : undefined;
+function phaseDetail(progress: IndexProgress): string | undefined {
+  return progress.phase === 'linking' || progress.phase === 'publishing-links' ? progress.detail?.trim() : undefined;
+}
+
+/** Publication counts completed rows; rounding up could show 100% too early. */
+function publicationPercent(progress: IndexProgress): number {
+  return Math.max(0, Math.min(100, Math.floor((progress.current / progress.total) * 100)));
 }
 
 function phaseLabel(phase: string, detail?: string): string {
@@ -56,8 +67,8 @@ export function createShimmerProgress(root: string = process.cwd()): ShimmerProg
   const RST = useColor ? '\x1b[0m' : '';
 
   let lastPhase = '';
-  let latest: ShimmerSnapshot | undefined;
-  const completed: ShimmerSnapshot[] = [];
+  let latest: PhaseSummary | undefined;
+  const completed: PhaseSummary[] = [];
   const state = new ShimmerState();
   let stopping: Promise<void> | undefined;
 
@@ -68,8 +79,11 @@ export function createShimmerProgress(root: string = process.cwd()): ShimmerProg
     if (latest) completed.push(latest);
     latest = undefined;
     if (!completed.length) return;
-    const lines = completed.map(({ phaseName, percent, count }) => {
-      const detail = percent >= 0 ? ` ${G.dash} done`
+    const lines = completed.map(({ phaseName, percent, count, publicationComplete }) => {
+      if (publicationComplete === false) {
+        return `${DM}${G.rail}  ${G.info}${RST} ${phaseName} ${G.dash} incomplete\n`;
+      }
+      const detail = publicationComplete === true || percent >= 0 ? ` ${G.dash} done`
         : count > 0 ? ` ${G.dash} ${count.toLocaleString()} found` : '';
       return `${DM}${G.rail}${RST}  ${GRN}${G.phaseDone}${RST} ${phaseName}${detail}\n`;
     });
@@ -104,7 +118,9 @@ export function createShimmerProgress(root: string = process.cwd()): ShimmerProg
       let percent = -1;
       let count = 0;
       if (progress.total > 0) {
-        percent = Math.round((progress.current / progress.total) * 100);
+        percent = progress.phase === 'publishing-links'
+          ? publicationPercent(progress)
+          : Math.round((progress.current / progress.total) * 100);
       } else if (progress.current > 0) {
         count = progress.current;
       }
@@ -113,10 +129,11 @@ export function createShimmerProgress(root: string = process.cwd()): ShimmerProg
         phaseName: phaseLabel(progress.phase),
         percent,
         count,
+        ...(progress.phase === 'publishing-links' ? { publicationComplete: progress.completed === true } : {}),
       };
       // Retain even the last update in a burst. Only the animation clock reads
       // this slot: no progress messages, timers, stdout writes or dropped tail.
-      const detail = linkingDetail(progress);
+      const detail = phaseDetail(progress);
       state.update(detail ? { ...latest, phaseName: phaseLabel(progress.phase, detail) } : latest);
     },
 
@@ -154,20 +171,34 @@ export function createShimmerProgress(root: string = process.cwd()): ShimmerProg
 
 /**
  * Non-TTY fallback: one plain line per phase plus changes in linking detail.
+ * Publication also reports actual row counts at ten-percent milestones.
  * Completion details (counts, timings) are printed by the caller's result
  * summary. No rewrites or ANSI.
  */
 function createPlainProgress(): ShimmerProgress {
   let lastPhase = '';
   let lastDetail: string | undefined;
+  let lastPublicationPercent = -1;
+  let lastPublicationTotal = 0;
 
   return {
     onProgress(progress: IndexProgress) {
-      const detail = linkingDetail(progress);
-      if (progress.phase === lastPhase && (!detail || detail === lastDetail)) return;
+      const detail = phaseDetail(progress);
+      const phaseChanged = progress.phase !== lastPhase;
+      const detailChanged = !!detail && detail !== lastDetail;
+      let rows = '';
+      if (progress.phase === 'publishing-links') {
+        const changed = phaseChanged || detailChanged || progress.total !== lastPublicationTotal;
+        if (changed) lastPublicationPercent = -1;
+        const percent = progress.total > 0 ? publicationPercent(progress) : -1;
+        if (!changed && (percent < 0 || Math.floor(percent / 10) <= Math.floor(lastPublicationPercent / 10))) return;
+        lastPublicationPercent = percent;
+        lastPublicationTotal = progress.total;
+        if (percent >= 0) rows = ` ${progress.current.toLocaleString()}/${progress.total.toLocaleString()} rows (${percent}%)`;
+      } else if (!phaseChanged && !detailChanged) return;
       lastPhase = progress.phase;
       lastDetail = detail;
-      process.stdout.write(`${phaseLabel(progress.phase, detail)}...\n`);
+      process.stdout.write(`${phaseLabel(progress.phase, detail)}${rows}...\n`);
     },
 
     stop() {

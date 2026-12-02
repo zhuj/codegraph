@@ -60,7 +60,7 @@ export function looksLikeComponent(node: Node): boolean {
 export function routeLayouts(cg: CodeGraph, routes: readonly Node[]): Map<string, string[]> {
   const out = new Map<string, string[]>();
   if (routes.length === 0) return out;
-  for (const e of cg.getOutgoingEdgesFrom(routes.map((r) => r.id), ['references'])) {
+  for (const e of cg.getOutgoingEdgesFrom(routes.map((r) => r.id), ['references'], { ordered: true })) {
     if ((e.metadata as Record<string, unknown> | undefined)?.layout !== true) continue;
     const list = out.get(e.source) ?? [];
     if (!list.includes(e.target)) list.push(e.target);
@@ -74,7 +74,8 @@ export function routeRoots(cg: CodeGraph, routes: readonly Node[]): Map<string, 
   const out = new Map<string, RouteRoot>();
   if (routes.length === 0) return out;
   const ids = routes.map((r) => r.id);
-  const edges = cg.getOutgoingEdgesFrom(ids, ['references', 'calls', 'instantiates']);
+  // The handler rankings below can tie; row IDs must not choose the root.
+  const edges = cg.getOutgoingEdgesFrom(ids, ['references', 'calls', 'instantiates'], { ordered: true });
   if (edges.length === 0) return out;
   const targets = cg.getNodesByIds(edges.map((e) => e.target));
   const byRoute = new Map<string, typeof edges>();

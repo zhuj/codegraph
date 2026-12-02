@@ -709,19 +709,32 @@ export function onPing(): void {}
     write('wiring.ts', wiring);
     await load();
     const before = readEdges();
-    const ordinary = readEdges(false).filter(e => e.provenance !== 'heuristic');
+    let ordinary: ReturnType<typeof readEdges> | undefined;
     const { db } = createDatabase(path.join(dir, '.codegraph', 'codegraph.db'));
     try {
       db.exec(`CREATE TRIGGER fail_synthesis BEFORE INSERT ON edges
         WHEN NEW.provenance = 'heuristic' BEGIN SELECT RAISE(FAIL, 'publish failed'); END`);
-      write('wiring.ts', wiring + '// changed registration file\n');
-      await expect(cg.sync({ paths: ['wiring.ts'] })).rejects.toThrow('publish failed');
+      // A comment-only edit leaves the staged edge unchanged, so differential
+      // publication correctly performs no INSERT. Move the wiring site to
+      // require a real metadata replacement without changing its endpoints.
+      write('wiring.ts', wiring.replace('\nbus.on', '\n\nbus.on'));
+      await expect(cg.sync({ paths: ['wiring.ts'], onProgress: progress => {
+        if (progress.phase === 'publishing-links' && ordinary === undefined) {
+          // Source extraction has already refreshed ordinary call-site data.
+          // Publication must preserve that snapshot as well as the old links.
+          ordinary = readEdges(false).filter(e => e.provenance !== 'heuristic');
+        }
+      } })).rejects.toThrow('publish failed');
+      expect(ordinary).toBeDefined();
       expect(readEdges()).toEqual(before);
       expect(readEdges(false).filter(e => e.provenance !== 'heuristic')).toEqual(ordinary);
       db.exec('DROP TRIGGER fail_synthesis');
     } finally { db.close(); }
     await cg.sync({ paths: ['wiring.ts'] });
-    expect(readEdges()).toEqual(before);
+    const after = readEdges();
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ source: before[0].source, target: before[0].target, kind: before[0].kind });
+    expect(JSON.parse(after[0].metadata).registeredAt).toBe('wiring.ts:3');
     await converges();
   });
 

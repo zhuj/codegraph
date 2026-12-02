@@ -19,6 +19,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Animated indexing and sync progress shows the current directory in brackets without redrawing for every file or directory change.
 - Dynamic-dispatch linking reuses bounded source-line offsets and avoids unnecessary language scans and large temporary edge arrays.
 - Large workspace updates show which Go, interface, or C/C++ linking pass is running and when the results are being saved.
+- Publishing synthesized edges shows row counts and a progress gauge for each step, with clear waiting, commit, and database pressure status.
 
 - Configure multiple scan directories, exclusions, and the background sync interval in `.codegraph/config.yaml`, with immediate manual `index` and `sync` commands.
 - Commands discover the nearest `.codegraph` directory or symlink below your home directory, including a workspace whose index has not been built yet.
@@ -29,6 +30,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
+- Saving synthesized links skips unchanged data and uses bounded batches, reducing disk writes while keeping graph results complete and traversal choices stable.
 - Workspace indexing validates its scan scope and physical storage before writing, and interrupted builds resume only with matching extraction proof.
 - In-place indexing refuses uncertain discovery, retains stored results for unreadable sources, and retries stored extraction errors.
 - Explore reuses one inventory snapshot across its fallback rendering and retries advisory inventory once after a failed read without loading full graph statistics.

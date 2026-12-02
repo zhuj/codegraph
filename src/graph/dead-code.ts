@@ -816,7 +816,8 @@ function containersOf(cg: CodeGraph, nodes: readonly Node[]): Map<string, Node> 
   const out = new Map<string, Node>();
   if (memberIds.length === 0) return out;
 
-  const edges = cg.getIncomingEdgesTo(memberIds, ['contains']);
+  // The first container determines whether this member can be an override.
+  const edges = cg.getIncomingEdgesTo(memberIds, ['contains'], { ordered: true });
   const byMember = new Map<string, string>();
   for (const edge of edges) if (!byMember.has(edge.target)) byMember.set(edge.target, edge.source);
 

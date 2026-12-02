@@ -92,6 +92,33 @@ describe('CLI workspace registration', () => {
     expect(inspect(graph => graph.searchNodes('notRescannedYet'))).toHaveLength(1);
   });
 
+  it.each([
+    { mode: 'plain', args: [] },
+    { mode: 'verbose', args: ['--verbose'] },
+  ])('reports publication rows and commit state through the $mode CLI', ({ mode, args }) => {
+    write('api/runner.go', 'package api\ntype Runner interface { Run() }\n');
+    write('worker/runner.go', 'package worker\ntype Worker struct {}\nfunc (w Worker) Run() {}\n');
+    succeeds(root, 'init', '--yes', '--scan-directory', 'api');
+
+    const result = run(join(root, 'worker'), 'index', ...args);
+
+    expect(result.status, result.output).toBe(0);
+    if (mode === 'plain') {
+      expect(result.stdout).toMatch(/Publishing synthesized edges: Applying links [\d,]+\/[\d,]+ rows \(100%\)/);
+    } else {
+      expect(result.stdout).toContain('Phase: publishing-links');
+      expect(result.stdout).toMatch(/Applying links[^\n]*\n(?:[^\n]*\n)*?\[\d+\.\d+s\]\s+\d+\/\d+ \(100%\)/);
+    }
+    const committing = result.stdout.split(/\r?\n/).find((line) => line.includes('Committing changes'));
+    expect(committing).toBeDefined();
+    expect(committing).not.toContain('%');
+    expect(result.stdout).toMatch(/Committing changes[\s\S]*Complete[\s\S]*Registered/);
+    expect(inspect((graph) => graph.searchNodes('Run')
+      .filter(({ node }) => node.filePath === 'api/runner.go')
+      .flatMap(({ node }) => graph.getCallees(node.id))
+      .some(({ edge }) => edge.metadata?.synthesizedBy === 'interface-impl'))).toBe(true);
+  });
+
   it('rejects conflicting initial scan flags before creating a database', () => {
     const result = run(root, 'init', '--yes', '--empty', '--scan-directory', 'src');
     expect(result.status).toBe(1);

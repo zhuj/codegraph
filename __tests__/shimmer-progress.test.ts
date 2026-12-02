@@ -282,6 +282,99 @@ describe('progress output follows the animation clock', () => {
     expect(h.writes.join('').match(/Linking dynamic dispatch/g)).toHaveLength(1);
   });
 
+  it('shows measured publication progress and returns to indeterminate while committing', async () => {
+    const h = mainHarness();
+    const [worker] = h.workers;
+    if (!worker) throw new Error('Expected a TTY worker');
+    const animation = workerHarness(false, new ShimmerState(worker.workerData.progress));
+
+    h.ui.onProgress({ phase: 'publishing-links', current: 0, total: 0, detail: 'Waiting for database' });
+    animation.tick(150);
+    h.ui.onProgress({ phase: 'publishing-links', current: 9_999, total: 10_000, detail: 'Comparing existing links' });
+    animation.tick(450);
+    h.ui.onProgress({ phase: 'publishing-links', current: 0, total: 0, detail: 'Committing changes' });
+    animation.tick(900);
+    h.ui.onProgress({ phase: 'publishing-links', current: 0, total: 0, detail: 'Checking database pressure' });
+    animation.tick(1350);
+    const frames = [...animation.writes];
+    animation.port.emit('message', { type: 'stop' });
+    await h.ui.stop();
+
+    expect(frames).toHaveLength(4);
+    expect(frames[0]).toContain('Waiting for database');
+    expect(frames[0]).not.toContain('%');
+    expect(frames[1]).toMatch(/Comparing existing links.*99%/);
+    expect(frames[1]).not.toContain('100%');
+    expect(frames[2]).toContain('Committing changes');
+    expect(frames[2]).not.toContain('%');
+    expect(frames[3]).toContain('Checking database pressure');
+    expect(frames[3]).not.toContain('%');
+    expect(h.writes.join('').match(/Publishing synthesized edges/g)).toHaveLength(1);
+  });
+
+  it('bounds redirected publication counts to milestones and resets them for a new stage', async () => {
+    const h = mainHarness(false);
+    h.ui.onProgress({ phase: 'publishing-links', current: 0, total: 0, detail: 'Waiting for database' });
+    for (let current = 0; current <= 10_000; current++) {
+      h.ui.onProgress({ phase: 'publishing-links', current, total: 10_000, detail: 'Comparing existing links' });
+    }
+    h.ui.onProgress({ phase: 'publishing-links', current: 0, total: 2_000, detail: 'Adding new links' });
+    h.ui.onProgress({ phase: 'publishing-links', current: 1_999, total: 2_000, detail: 'Adding new links' });
+    h.ui.onProgress({ phase: 'publishing-links', current: 2_000, total: 2_000, detail: 'Adding new links' });
+    h.ui.onProgress({ phase: 'publishing-links', current: 0, total: 0, detail: 'Committing changes' });
+    h.ui.onProgress({ phase: 'publishing-links', current: 0, total: 0, detail: 'Checking database pressure' });
+    h.ui.onProgress({ phase: 'publishing-links', current: 0, total: 0, detail: 'Complete' });
+    await h.ui.stop();
+
+    expect(h.writes).toEqual([
+      'Publishing synthesized edges: Waiting for database...\n',
+      ...Array.from({ length: 11 }, (_, step) =>
+        `Publishing synthesized edges: Comparing existing links ${(step * 1000).toLocaleString()}/10,000 rows (${step * 10}%)...\n`),
+      'Publishing synthesized edges: Adding new links 0/2,000 rows (0%)...\n',
+      'Publishing synthesized edges: Adding new links 1,999/2,000 rows (99%)...\n',
+      'Publishing synthesized edges: Adding new links 2,000/2,000 rows (100%)...\n',
+      'Publishing synthesized edges: Committing changes...\n',
+      'Publishing synthesized edges: Checking database pressure...\n',
+      'Publishing synthesized edges: Complete...\n',
+    ]);
+    expect(h.writes.join('')).not.toMatch(/[\r\x1b]/);
+    expect(h.workers).toEqual([]);
+  });
+
+  it.each([
+    { current: 0, total: 0, detail: 'Waiting for database' },
+    { current: 0, total: 10, detail: 'Applying links' },
+    { current: 4, total: 10, detail: 'Applying links' },
+    { current: 10, total: 10, detail: 'Comparing existing links' },
+  ])('does not summarize an unfinished publication as done ($detail $current/$total)', async (progress) => {
+    const h = mainHarness();
+    h.ui.onProgress({ phase: 'publishing-links', ...progress });
+
+    await h.ui.stop();
+
+    const summary = h.writes.join('');
+    expect(summary).toContain('Publishing synthesized edges');
+    expect(summary).toContain('incomplete');
+    expect(summary).not.toContain('done');
+    expect(summary).not.toContain('100%');
+  });
+
+  it.each([0, 8_213])('summarizes only explicitly completed publication as done (%i rows)', async (rows) => {
+    const h = mainHarness();
+    const [worker] = h.workers;
+    if (!worker) throw new Error('Expected a TTY worker');
+    h.ui.onProgress({ phase: 'publishing-links', current: 0, total: 0, detail: 'Checking database pressure', completed: false });
+    h.ui.onProgress({ phase: 'publishing-links', current: rows, total: rows, detail: 'Complete', completed: true });
+    const snapshot = new ShimmerState(worker.workerData.progress).sample();
+    expect(snapshot?.percent).toBe(rows > 0 ? 100 : -1);
+
+    await h.ui.stop();
+
+    const summary = h.writes.join('');
+    expect(summary).toMatch(/Publishing synthesized edges.*done/);
+    expect(summary).not.toContain('incomplete');
+  });
+
   describe.each([
     ['rebuilding-indexes', 'Rebuilding database indexes'],
     ['resolving-deferred', 'Resolving deferred links'],

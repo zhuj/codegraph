@@ -263,7 +263,8 @@ function buildMembers(
 
   const nested: Array<{ node: Node; parentId: string; depth: number }> = [];
   if (containerIds.length > 0) {
-    const grandEdges = cg.getOutgoingEdgesFrom(containerIds, ['contains']);
+    // A shared child is admitted once, under its first containing parent.
+    const grandEdges = cg.getOutgoingEdgesFrom(containerIds, ['contains'], { ordered: true });
     const grandNodes = cg.getNodesByIds(grandEdges.map((e) => e.target));
     for (const edge of grandEdges) {
       const child = grandNodes.get(edge.target);

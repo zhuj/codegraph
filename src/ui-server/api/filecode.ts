@@ -209,7 +209,8 @@ function buildCalls(
   const nodeIds = nodes.map((n) => n.id);
   const lineOf = new Map(nodes.map((n) => [n.id, n.startLine] as const));
 
-  const edges = cg.getOutgoingEdgesFrom(nodeIds).filter((e) => e.kind !== 'contains');
+  // Relation grouping caps same-line sites before the final source-order sort.
+  const edges = cg.getOutgoingEdgesFrom(nodeIds, undefined, { ordered: true }).filter((e) => e.kind !== 'contains');
   if (edges.length === 0) return { calls: [], total: 0, intraFileCalls: 0 };
 
   const bySource = new Map<string, Edge[]>();

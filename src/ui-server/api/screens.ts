@@ -231,7 +231,7 @@ export async function buildScreens(cg: CodeGraph, projectRoot: string): Promise<
 
   const routes = cg.getNodesByKind('route').filter(isScreenRoute);
   const routeIds = routes.map((r) => r.id);
-  const navEdges = routeIds.length === 0 ? [] : cg.getIncomingEdgesTo(routeIds, ['navigates']);
+  const navEdges = routeIds.length === 0 ? [] : cg.getIncomingEdgesTo(routeIds, ['navigates'], { ordered: true });
   if (navEdges.length === 0) {
     return {
       routed: false,
@@ -468,7 +468,8 @@ async function attribute(
   let truncated = false;
 
   for (let depth = 0; depth < MAX_DEPTH && frontier.length > 0; depth++) {
-    const incoming = cg.getIncomingEdgesTo(frontier, WALK_KINDS);
+    // First arrivals choose the path, and the visited budget can cut a level.
+    const incoming = cg.getIncomingEdgesTo(frontier, WALK_KINDS, { ordered: true });
     const byTarget = new Map<string, Edge[]>();
     for (const e of incoming) {
       if (e.kind === 'references' && (e.metadata as Record<string, unknown> | undefined)?.fnRef !== true) continue;
@@ -583,7 +584,7 @@ function collapseSharedChrome(starts: Attribution[], origins: Map<string, WireSc
 function mentionsOf(cg: CodeGraph, projectRoot: string, value: Node): Edge[] {
   const out: Edge[] = [];
   const importers = cg
-    .getIncomingEdgesTo([value.id], ['imports'])
+    .getIncomingEdgesTo([value.id], ['imports'], { ordered: true })
     .map((e) => e.source)
     .filter((id, i, all) => all.indexOf(id) === i)
     .slice(0, MAX_MENTION_FILES);

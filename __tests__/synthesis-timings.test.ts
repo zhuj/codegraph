@@ -6,7 +6,7 @@ import { DatabaseConnection } from '../src/db';
 import { QueryBuilder } from '../src/db/queries';
 import { createResolver } from '../src/resolution';
 import { SYNTH_PASSES, synthesizeCallbackEdges } from '../src/resolution/callback-synthesizer';
-import { SynthesisStage } from '../src/db/synthesis-stage';
+import { SynthesisStage, type SynthesisPublishProgress } from '../src/db/synthesis-stage';
 
 describe('synthesis timings', () => {
   let dir: string;
@@ -56,21 +56,40 @@ describe('synthesis timings', () => {
     const resolver = createResolver(dir, queries);
     vi.stubEnv('CODEGRAPH_SYNTH_TIMINGS', '1');
     const observed: string[] = [];
+    const publication: SynthesisPublishProgress[] = [];
     const publish = SynthesisStage.prototype.publish;
-    vi.spyOn(SynthesisStage.prototype, 'publish').mockImplementation(function (this: SynthesisStage, backpressure) {
+    vi.spyOn(SynthesisStage.prototype, 'publish').mockImplementation(function (this: SynthesisStage, backpressure, onProgress) {
       observed.push('publish');
-      return publish.call(this, backpressure);
+      return publish.call(this, backpressure, onProgress);
     });
 
     await resolver.refreshSynthesis(db.getPath(), (done) => { if (done === 0) now += 7; }, () => {
       now += 13;
       return Promise.resolve();
-    }, { reuseRegistryInputs: false, onPublish: () => observed.push('progress') });
+    }, {
+      reuseRegistryInputs: false,
+      onPublish: () => observed.push('progress'),
+      onPublishProgress: (progress) => {
+        expect(observed).toEqual(['progress', 'publish']);
+        publication.push(progress);
+      },
+    });
 
     expect(observed).toEqual(['progress', 'publish']);
+    expect(publication.find(({ stage }) => stage === 'committing')).toMatchObject({ current: 0, total: 0 });
+    expect(publication.at(-1)?.stage).toBe('complete');
     expect(logs.filter((line) => line.startsWith('[phase-timing] callback-synthesis'))).toEqual([
       '[phase-timing] callback-synthesis-publish: 26ms',
       '[phase-timing] callback-synthesis: 33ms',
+    ]);
+    expect(logs.filter((line) => line.startsWith('[synth-publish-timing]'))).toEqual([
+      '[synth-publish-timing] waiting: 13ms',
+      '[synth-publish-timing] preparing: 0ms',
+      '[synth-publish-timing] comparing: 0ms',
+      '[synth-publish-timing] inserting: 0ms',
+      '[synth-publish-timing] inputs: 0ms',
+      '[synth-publish-timing] committing: 0ms',
+      '[synth-publish-timing] checkpointing: 13ms',
     ]);
   });
 

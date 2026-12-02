@@ -1109,7 +1109,8 @@ export async function buildSteps(cg: CodeGraph, projectRoot: string, query: URLS
     for (let hop = 0; hop <= MAX_FOLD_DEPTH && frontier.length > 0; hop++) {
       const next: Fold[] = [];
       const ids = frontier.map((f) => f.node.id);
-      const outgoing = cg.getOutgoingEdgesFrom(ids, WALK_KINDS);
+      // The local line/target sort can tie before first-path and fan-out caps.
+      const outgoing = cg.getOutgoingEdgesFrom(ids, WALK_KINDS, { ordered: true });
       const bySource = new Map<string, Edge[]>();
       for (const e of outgoing) {
         const list = bySource.get(e.source) ?? [];
@@ -1677,7 +1678,7 @@ function fileScopeEdgesWithin(cg: CodeGraph, node: Node, memo: Map<string, Edge[
     const file = cg.getNodesInFile(node.filePath).find((n) => n.kind === 'file');
     refs = file
       ? cg
-          .getOutgoingEdgesFrom([file.id], ['references', 'calls', 'navigates'])
+          .getOutgoingEdgesFrom([file.id], ['references', 'calls', 'navigates'], { ordered: true })
           .filter((e) => e.kind !== 'references' || (e.metadata as Record<string, unknown> | undefined)?.fnRef === true)
       : [];
     memo.set(node.filePath, refs);

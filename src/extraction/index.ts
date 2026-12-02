@@ -94,6 +94,8 @@ export interface IndexProgress {
   currentFile?: string;
   /** Optional description of the current work within a phase. */
   detail?: string;
+  /** Explicit phase completion; publication sets this after commit and post-commit backpressure. */
+  completed?: boolean;
 }
 
 /**

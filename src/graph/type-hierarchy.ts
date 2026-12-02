@@ -328,8 +328,8 @@ function hierarchyEdges(cg: CodeGraph, ids: readonly string[], direction: 'up' |
   try {
     const edges =
       direction === 'up'
-        ? cg.getOutgoingEdgesFrom(ids, kinds)
-        : cg.getIncomingEdgesTo(ids, kinds);
+        ? cg.getOutgoingEdgesFrom(ids, kinds, { ordered: true })
+        : cg.getIncomingEdgesTo(ids, kinds, { ordered: true });
     // Belt and braces: the kind filter is applied in SQL, but a caller reading
     // `entry.relation` must never see a third value.
     return edges.filter((e) => e.kind === 'extends' || e.kind === 'implements');
@@ -437,7 +437,8 @@ function membersOf(
   if (containerIds.length === 0) return [];
   let edges: Edge[];
   try {
-    edges = cg.getOutgoingEdgesFrom(containerIds, ['contains']);
+    // The first same-name member wins when declarations share a source line.
+    edges = cg.getOutgoingEdgesFrom(containerIds, ['contains'], { ordered: true });
   } catch {
     return [];
   }

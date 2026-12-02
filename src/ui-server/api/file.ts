@@ -77,8 +77,9 @@ export function buildFile(cg: CodeGraph, projectRoot: string, requested: string)
   // ---------------------------------------------------------------------------
   // Import rails
   // ---------------------------------------------------------------------------
-  const importsOut = cg.getOutgoingEdgesFrom(nodeIds, ['imports']);
-  const importsIn = cg.getIncomingEdgesTo(nodeIds, ['imports']);
+  // Equal line/name ranks still need a stable winner at the symbol display cap.
+  const importsOut = cg.getOutgoingEdgesFrom(nodeIds, ['imports'], { ordered: true });
+  const importsIn = cg.getIncomingEdgesTo(nodeIds, ['imports'], { ordered: true });
 
   const endpointIds = new Set<string>();
   for (const edge of importsOut) if (!inThisFile.has(edge.target)) endpointIds.add(edge.target);
@@ -186,7 +187,7 @@ export function buildOutlineEntries(
   const fileNodeId = nodes.find((n) => n.kind === 'file')?.id;
 
   const parentOf = new Map<string, string>();
-  for (const edge of cg.getOutgoingEdgesFrom(nodeIds, ['contains'])) {
+  for (const edge of cg.getOutgoingEdgesFrom(nodeIds, ['contains'], { ordered: true })) {
     // Only nesting *within* this file: a `contains` edge reaching out of it is
     // not something a file outline can draw.
     if (inThisFile.has(edge.target) && !parentOf.has(edge.target)) {

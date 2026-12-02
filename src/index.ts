@@ -43,6 +43,7 @@ import { logWarn } from './errors';
 import { QueryBuilder, type DeprioritizedPathMatcher, type ObjectMemberScanBudget } from './db/queries';
 import { importPathKeys, moduleReferenceKeys } from './db/reference-tail';
 import { assertRegularDatabaseFile } from './db/sqlite-adapter';
+import type { SynthesisPublishProgress } from './db/synthesis-stage';
 import {
   isInitialized,
   createDirectory,
@@ -233,6 +234,18 @@ export function parseSynthMinIntervalEnv(raw: string | undefined): number | unde
   if (!Number.isInteger(n) || n < 1000 || n > 86_400_000) return undefined;
   return n;
 }
+
+const SYNTHESIS_PUBLICATION_DETAILS: Record<SynthesisPublishProgress['stage'], string> = {
+  waiting: 'Waiting for database',
+  preparing: 'Preparing publication',
+  comparing: 'Comparing existing links',
+  removing: 'Removing outdated links',
+  inserting: 'Applying links',
+  inputs: 'Updating input files',
+  committing: 'Committing changes',
+  checkpointing: 'Checking database pressure',
+  complete: 'Complete',
+};
 
 export class CodeGraph {
   private db: DatabaseConnection;
@@ -2321,6 +2334,10 @@ export class CodeGraph {
             }, backpressure, {
               reuseRegistryInputs: !recoveringIndex && !pendingSynthesis,
               onPublish: () => options.onProgress?.({ phase: 'publishing-links', current: 0, total: 0 }),
+              onPublishProgress: options.onProgress ? ({ stage, current, total }) => options.onProgress?.({
+                phase: 'publishing-links', current, total, detail: SYNTHESIS_PUBLICATION_DETAILS[stage],
+                completed: stage === 'complete',
+              }) : undefined,
             });
             this.queries.setMetadata('synthesis_pending', '0');
             this.lastSynthesisAt = Date.now();
@@ -2927,9 +2944,10 @@ export class CodeGraph {
   /**
    * Outgoing edges for many source nodes at once — the batch form of
    * {@link getOutgoingEdges}. See {@link QueryBuilder.getOutgoingEdgesFrom}.
+   * Request ordered results when selecting first winners or applying a cap.
    */
-  getOutgoingEdgesFrom(nodeIds: readonly string[], kinds?: Edge['kind'][]): Edge[] {
-    return this.queries.getOutgoingEdgesFrom(nodeIds, kinds);
+  getOutgoingEdgesFrom(nodeIds: readonly string[], kinds?: Edge['kind'][], options?: { ordered?: boolean }): Edge[] {
+    return this.queries.getOutgoingEdgesFrom(nodeIds, kinds, options);
   }
 
   /**
@@ -2943,9 +2961,10 @@ export class CodeGraph {
   /**
    * Incoming edges for many target nodes at once — the mirror of
    * {@link getOutgoingEdgesFrom}. See {@link QueryBuilder.getIncomingEdgesTo}.
+   * Request ordered results when selecting first winners or applying a cap.
    */
-  getIncomingEdgesTo(nodeIds: readonly string[], kinds?: Edge['kind'][]): Edge[] {
-    return this.queries.getIncomingEdgesTo(nodeIds, kinds);
+  getIncomingEdgesTo(nodeIds: readonly string[], kinds?: Edge['kind'][], options?: { ordered?: boolean }): Edge[] {
+    return this.queries.getIncomingEdgesTo(nodeIds, kinds, options);
   }
 
   /**

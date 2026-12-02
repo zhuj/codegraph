@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Language, Node, UnresolvedReference, Edge } from '../types';
 import { QueryBuilder } from '../db/queries';
-import { SynthesisStage } from '../db/synthesis-stage';
+import { SynthesisStage, type SynthesisPublishProgress } from '../db/synthesis-stage';
 import {
   UnresolvedRef,
   ResolvedRef,
@@ -3511,7 +3511,13 @@ export class ReferenceResolver {
     dbPath: string,
     onProgress?: SynthesisProgress,
     backpressure?: () => Promise<void> | null,
-    options?: { reuseRegistryInputs: boolean; onPublish?: () => void }
+    options?: {
+      reuseRegistryInputs: boolean;
+      /** Called once before publication starts; retained for existing callers. */
+      onPublish?: () => void;
+      /** Actual row progress within publication, with zero totals for waits. */
+      onPublishProgress?: (progress: SynthesisPublishProgress) => void;
+    }
   ): Promise<number> {
     const tSynth = process.env.CODEGRAPH_SYNTH_TIMINGS ? Date.now() : undefined;
     this.clearCaches();
@@ -3524,7 +3530,7 @@ export class ReferenceResolver {
       options?.onPublish?.();
       const tPublish = tSynth === undefined ? undefined : Date.now();
       try {
-        await stage.publish(backpressure);
+        await stage.publish(backpressure, options?.onPublishProgress);
       } finally {
         if (tPublish !== undefined) console.error(`[phase-timing] callback-synthesis-publish: ${Date.now() - tPublish}ms`);
       }

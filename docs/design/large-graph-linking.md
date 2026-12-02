@@ -6,6 +6,11 @@ Date: 2026-12-02.
 
 Audited source: [my/fixes-1.6.7 at fae7fc79](https://github.com/zhuj/codegraph/tree/fae7fc798b8d725608295fd75ede6dbef29ea15b).
 
+Publication follow-up: [synthesized-edge publication](synthesis-publication.md)
+implements bounded differential writes, publication progress and read-order
+stability. The source findings below remain an audit of the pinned revision;
+the broader staged-linking architecture remains a proposal.
+
 ## 1. Goal, constraints and evidence
 
 The target workload is approximately 20 GB of SQLite data and 100 million
