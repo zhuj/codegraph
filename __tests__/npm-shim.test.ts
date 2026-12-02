@@ -23,6 +23,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
 import type { AddressInfo } from 'net';
 
 const SHIM_SRC = path.join(__dirname, '..', 'scripts', 'npm-shim.js');
@@ -68,9 +70,9 @@ function writeHostPpidLauncher(binDir: string): void {
 
 // Launch the shim with async spawn so the in-process HTTPS server can respond
 // while it runs (spawnSync would block this event loop and deadlock).
-function runShim(pkgDir: string, args: string[], env: Record<string, string>) {
+function runShim(pkgDir: string, args: string[], env: Record<string, string>, preload?: string) {
   return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
-    const child = spawn(process.execPath, [path.join(pkgDir, 'npm-shim.js'), ...args], {
+    const child = spawn(process.execPath, [...(preload ? ['--require', preload] : []), path.join(pkgDir, 'npm-shim.js'), ...args], {
       env: { ...process.env, ...env },
     });
     let stdout = '', stderr = '';
@@ -102,29 +104,31 @@ describe('npm-shim windowsHide (#1092)', () => {
 // signal is exercised on Windows too, where no process ends by one; the
 // POSIX-only cases below kill a real fake bundle.
 describe('npm-shim exit status (#3277)', () => {
-  function runStubbedShim(result: { status: number | null; signal: string | null }) {
+  async function runStubbedShim(result: { status: number | null; signal: string | null }) {
     const pkg = makePkg();
     const platformPkg = path.join(pkg, 'node_modules', '@colbymchenry', `codegraph-${target}`);
-    // Both layouts the shim resolves: Windows' node.exe + entry, and POSIX's launcher.
-    for (const file of ['node.exe', path.join('lib', 'dist', 'bin', 'codegraph.js'), path.join('bin', 'codegraph')]) {
-      fs.mkdirSync(path.dirname(path.join(platformPkg, file)), { recursive: true });
-      fs.writeFileSync(path.join(platformPkg, file), '');
-    }
-    fs.writeFileSync(path.join(platformPkg, 'package.json'),
-      JSON.stringify({ name: `@colbymchenry/codegraph-${target}`, version: '9.9.9-test' }) + '\n');
     const stub = path.join(pkg, 'stub-spawn.cjs');
-    fs.writeFileSync(stub, [
-      "const cp = require('child_process');",
-      'cp.spawnSync = () => JSON.parse(process.env.CG_TEST_SPAWN_RESULT);',
-    ].join('\n'));
-    return new Promise<{ status: number | null; stderr: string }>((resolve) => {
-      const child = spawn(process.execPath, ['--require', stub, path.join(pkg, 'npm-shim.js'), 'index'], {
-        env: { ...process.env, CODEGRAPH_INSTALL_DIR: mkTmp('cache'), CG_TEST_SPAWN_RESULT: JSON.stringify(result) },
-      });
-      let stderr = '';
-      child.stderr.on('data', (d) => { stderr += d.toString(); });
-      child.on('close', (status) => resolve({ status, stderr }));
-    });
+    try {
+      const files = isWindows ? ['bun.exe', 'lib/dist/bin/codegraph.js'] : ['bin/codegraph'];
+      for (const file of files) {
+        const fixture = path.join(platformPkg, file);
+        fs.mkdirSync(path.dirname(fixture), { recursive: true });
+        fs.writeFileSync(fixture, '');
+      }
+      fs.writeFileSync(path.join(platformPkg, 'package.json'),
+        JSON.stringify({ name: `@colbymchenry/codegraph-${target}`, version: '9.9.9-test' }) + '\n');
+      fs.writeFileSync(stub, [
+        "const cp = require('child_process');",
+        'cp.spawnSync = () => JSON.parse(process.env.CG_TEST_SPAWN_RESULT);',
+      ].join('\n'));
+      return await runShim(pkg, ['index'], {
+        CODEGRAPH_INSTALL_DIR: pkg,
+        CODEGRAPH_NO_DOWNLOAD: '1',
+        CG_TEST_SPAWN_RESULT: JSON.stringify(result),
+      }, stub);
+    } finally {
+      fs.rmSync(pkg, { recursive: true, force: true });
+    }
   }
 
   it('names SIGKILL as a likely out-of-memory kill and exits 137', async () => {
@@ -146,7 +150,99 @@ describe('npm-shim exit status (#3277)', () => {
   });
 });
 
+describe('npm-shim Windows bundle resolution', () => {
+  describe.each(['package', 'cache'])('from the %s', (source) => {
+    it.each([
+      { runtimes: ['bun.exe'], executable: 'bun.exe', flags: [] },
+      { runtimes: ['node.exe', 'bun.exe'], executable: 'bun.exe', flags: [] },
+      { runtimes: ['node.exe'], executable: 'node.exe', flags: [
+        '--liftoff-only', '--disable-warning=ExperimentalWarning', '--max-semi-space-size=16',
+      ] },
+    ])('launches $executable with the right flags when the bundle contains $runtimes', async ({ runtimes, executable, flags }) => {
+      const version = '1.2.3-test';
+      const pkg = makePkg(version);
+      const bundle = source === 'package'
+        ? path.join(pkg, 'node_modules', '@colbymchenry', 'codegraph-win32-x64')
+        : path.join(pkg, 'bundles', `win32-x64-${version}`);
+      const shim = path.join(pkg, 'npm-shim.js');
+      const entry = path.join(bundle, 'lib', 'dist', 'bin', 'codegraph.js');
+      const args = ['explore', 'two words', '--mcp'];
+      const launched: Array<{ command: string; argv: string[] }> = [];
+      const actualRequire = createRequire(shim);
+      const windowsRequire = Object.assign((name: string) => name === 'child_process'
+        ? { spawnSync: (command: string, argv: string[]) => { launched.push({ command, argv }); return { status: 0 }; } }
+        : actualRequire(name), { resolve: actualRequire.resolve });
+      try {
+        fs.mkdirSync(path.dirname(entry), { recursive: true });
+        fs.writeFileSync(entry, '');
+        for (const runtime of runtimes) fs.writeFileSync(path.join(bundle, runtime), '');
+        await runInNewContext(fs.readFileSync(shim, 'utf8'), {
+          __dirname: pkg,
+          require: windowsRequire,
+          process: {
+            platform: 'win32', arch: 'x64', argv: ['node', shim, ...args], ppid: 42,
+            env: { CODEGRAPH_INSTALL_DIR: pkg, CODEGRAPH_NO_DOWNLOAD: '1' },
+            stderr: { write: () => {} },
+            exit: () => {},
+          },
+        });
+        const expected = source === 'package' ? fs.realpathSync(bundle) : bundle;
+        expect(launched).toEqual([{
+          command: path.join(expected, executable),
+          argv: [...flags, path.join(expected, 'lib', 'dist', 'bin', 'codegraph.js'), ...args],
+        }]);
+      } finally {
+        fs.rmSync(pkg, { recursive: true, force: true });
+      }
+    });
+  });
+});
+
 describe.skipIf(isWindows)('npm-shim launcher', () => {
+  it.each(['', '0', 'false', 'invalid'])('never downloads a missing bundle without explicit opt-in (%s)', async optIn => {
+    const pkg = makePkg();
+    const cache = mkTmp('offline');
+    const log = path.join(cache, 'network.jsonl');
+    fs.writeFileSync(log, '');
+    try {
+      const r = await runShim(pkg, ['status'], {
+        CODEGRAPH_INSTALL_DIR: cache,
+        CODEGRAPH_NO_DOWNLOAD: '',
+        CODEGRAPH_ALLOW_DOWNLOAD: optIn,
+        CG_TEST_NETWORK_LOG: log,
+      }, path.join(__dirname, 'fixtures/deny-network.cjs'));
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('disabled by default');
+      expect(r.stderr).toContain('CODEGRAPH_ALLOW_DOWNLOAD=1');
+      expect(fs.readFileSync(log, 'utf8')).toBe('');
+      expect(fs.existsSync(path.join(cache, 'bundles'))).toBe(false);
+    } finally {
+      fs.rmSync(pkg, { recursive: true, force: true });
+      fs.rmSync(cache, { recursive: true, force: true });
+    }
+  });
+
+  it('only attempts the network fallback after opting in, and honors the explicit download veto', async () => {
+    const pkg = makePkg();
+    const cache = mkTmp('opt-in');
+    const log = path.join(cache, 'network.jsonl');
+    fs.writeFileSync(log, '');
+    try {
+      const env = { CODEGRAPH_INSTALL_DIR: cache, CODEGRAPH_ALLOW_DOWNLOAD: '1', CG_TEST_NETWORK_LOG: log };
+      const guard = path.join(__dirname, 'fixtures/deny-network.cjs');
+      const blocked = await runShim(pkg, ['status'], { ...env, CODEGRAPH_NO_DOWNLOAD: '1' }, guard);
+      expect(blocked.status).toBe(1);
+      expect(fs.readFileSync(log, 'utf8')).toBe('');
+      const optedIn = await runShim(pkg, ['status'], { ...env, CODEGRAPH_NO_DOWNLOAD: '' }, guard);
+      expect(optedIn.status).toBe(1); // The test guard rejects the deliberate HTTP request.
+      expect(optedIn.stderr).toContain('downloading');
+      expect(fs.readFileSync(log, 'utf8')).toContain('node:https:get');
+    } finally {
+      fs.rmSync(pkg, { recursive: true, force: true });
+      fs.rmSync(cache, { recursive: true, force: true });
+    }
+  });
+
   it('runs the installed optional-dependency bundle without any download', async () => {
     const pkg = makePkg();
     const platformPkg = path.join(pkg, 'node_modules', '@colbymchenry', `codegraph-${target}`);
@@ -335,6 +431,7 @@ describe.skipIf(!CAN_NET)('npm-shim download fallback (local HTTPS)', () => {
     return {
       CODEGRAPH_INSTALL_DIR: cache,
       CODEGRAPH_DOWNLOAD_BASE: `https://127.0.0.1:${port}`,
+      CODEGRAPH_ALLOW_DOWNLOAD: '1',
       NODE_TLS_REJECT_UNAUTHORIZED: '0',
     };
   }
