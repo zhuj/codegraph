@@ -78,6 +78,9 @@ assets/generate-waitlist.py
 /.tmp
 __tests__/zz-scratch*
 
+# Reusable build downloads
+/.cache/
+
 # linux-arm64 kernel cross-build cache (rust:1-bookworm builder)
 target-linux/
 .kommandr/kommandr.db

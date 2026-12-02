@@ -30,6 +30,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
+- Bundle builds keep downloaded Bun runtimes in `.cache/` so temporary-file cleanup does not discard reusable downloads.
 - Saving synthesized links skips unchanged data and uses bounded batches, reducing disk writes while keeping graph results complete and traversal choices stable.
 - Workspace indexing validates its scan scope and physical storage before writing, and interrupted builds resume only with matching extraction proof.
 - In-place indexing refuses uncertain discovery, retains stored results for unreadable sources, and retries stored extraction errors.

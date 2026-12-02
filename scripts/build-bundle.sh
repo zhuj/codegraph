@@ -14,7 +14,7 @@
 #                  | win32-x64 | win32-arm64
 #                    (default: current host platform and architecture)
 #     bun-version:   e.g. 1.4.5 (default below; pin for reproducible builds)
-#   CODEGRAPH_BUN_CACHE_DIR overrides the ZIP cache (default: .tmp/bun-downloads).
+#   CODEGRAPH_BUN_CACHE_DIR overrides the ZIP cache (default: .cache/bun-downloads).
 #   Every build still fetches the published checksums before unpacking.
 #
 # Output:
@@ -66,7 +66,7 @@ case "$TARGET" in
 esac
 BUN_ARCHIVE="${BUN_DIST}.zip"
 BUN_RELEASE="https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}"
-BUN_CACHE="${CODEGRAPH_BUN_CACHE_DIR:-$ROOT/.tmp/bun-downloads}/${BUN_VERSION}"
+BUN_CACHE="${CODEGRAPH_BUN_CACHE_DIR:-$ROOT/.cache/bun-downloads}/${BUN_VERSION}"
 CACHED_ARCHIVE="$BUN_CACHE/$BUN_ARCHIVE"
 
 download_bun_archive() {

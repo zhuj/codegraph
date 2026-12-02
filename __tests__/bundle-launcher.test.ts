@@ -295,7 +295,7 @@ printf 'BUN_BIN=%s\\n' "$BUN_BIN"`, [work, site, root, target, version]);
       const urls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
       return { result, work, urls };
     }
-    return { ...run(), run, site, cachedArchive: path.join(root, '.tmp', 'bun-downloads', '1.4.4', archive) };
+    return { ...run(), run, site, cachedArchive: path.join(root, '.cache', 'bun-downloads', '1.4.4', archive) };
   }
 
   it.each(targets)('verifies and unpacks the official %s runtime', (target, dist, runtime) => {
