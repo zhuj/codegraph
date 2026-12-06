@@ -3376,7 +3376,11 @@ export class QueryBuilder {
    * Unordered by default; `ordered` stabilizes each SQL chunk by source, kind,
    * target, base evidence before synthesis, then line and column.
    */
-  getOutgoingEdgesFrom(sourceIds: readonly string[], kinds?: EdgeKind[], options?: { ordered?: boolean }): Edge[] {
+  getOutgoingEdgesFrom(
+    sourceIds: readonly string[],
+    kinds?: EdgeKind[],
+    options?: { readonly ordered?: boolean; readonly sourceBounded?: true },
+  ): Edge[] {
     if (sourceIds.length === 0) return [];
     const unique = [...new Set(sourceIds)];
     const out: Edge[] = [];
@@ -3386,7 +3390,9 @@ export class QueryBuilder {
       let sql = `SELECT ${EDGE_COLUMNS} FROM edges WHERE source IN (${placeholders})`;
       const params: string[] = [...chunk];
       if (kinds && kinds.length > 0) {
-        sql += ` AND kind IN (${kinds.map(() => '?').join(',')})`;
+        // Keep kind as a text filter without letting SQLite drive a batch by kind.
+        const kind = options?.sourceBounded ? '+kind' : 'kind';
+        sql += ` AND ${kind} IN (${kinds.map(() => '?').join(',')})`;
         params.push(...kinds);
       }
       for (const edge of readBatchEdges(this.db, sql, params, options?.ordered === true)) out.push(edge);
