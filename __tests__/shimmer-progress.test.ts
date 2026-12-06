@@ -71,7 +71,7 @@ function workerHarness(colors = false, progress = new ShimmerState()) {
   };
 }
 
-function mainHarness(isTTY = true) {
+function mainHarness(isTTY = true, timestamps = false) {
   const writes: string[] = [];
   const stdout = Object.assign(new EventEmitter(), {
     isTTY, columns: 100,
@@ -92,11 +92,11 @@ function mainHarness(isTTY = true) {
     }
     terminate = vi.fn(async () => { this.emit('exit', 0); return 0; });
   }
-  const { createShimmerProgress } = loadBuilt<{ createShimmerProgress(root: string): ShimmerProgress }>(
+  const { createShimmerProgress } = loadBuilt<{ createShimmerProgress(root: string, timestamps: boolean): ShimmerProgress }>(
     'shimmer-progress.js', { worker_threads: { Worker: FakeWorker } },
     { process: { stdout, cwd: () => root } },
   );
-  const ui = createShimmerProgress(root);
+  const ui = createShimmerProgress(root, timestamps);
   // The explicit ready signal, rather than a synthetic "online" event, covers
   // the production startup/teardown handshake used on Windows.
   workers[0]?.emit('message', { type: 'ready' });
@@ -312,8 +312,8 @@ describe('progress output follows the animation clock', () => {
     expect(h.writes.join('').match(/Publishing synthesized edges/g)).toHaveLength(1);
   });
 
-  it('bounds redirected publication counts to milestones and resets them for a new stage', async () => {
-    const h = mainHarness(false);
+  it.each([false, true])('bounds plain publication counts and resets them for a new stage (timestamps=%s)', async (timestamps) => {
+    const h = mainHarness(false, timestamps);
     h.ui.onProgress({ phase: 'publishing-links', current: 0, total: 0, detail: 'Waiting for database' });
     for (let current = 0; current <= 10_000; current++) {
       h.ui.onProgress({ phase: 'publishing-links', current, total: 10_000, detail: 'Comparing existing links' });
@@ -339,6 +339,24 @@ describe('progress output follows the animation clock', () => {
     ]);
     expect(h.writes.join('')).not.toMatch(/[\r\x1b]/);
     expect(h.workers).toEqual([]);
+  });
+
+  it.each([false, true])('gates measured phase updates on timestamps=%s', async (timestamps) => {
+    const h = mainHarness(false, timestamps);
+    h.ui.onProgress({ phase: 'scanning', current: 42, total: 0 });
+    for (const current of [5, 9, 10, 19, 25, 29, 30, 95, 99, 100, 100]) {
+      h.ui.onProgress({ phase: 'resolving', current, total: 100 });
+    }
+    h.ui.onProgress({ phase: 'finalizing', current: 0, total: 0 });
+    await h.ui.stop();
+
+    expect(h.writes).toEqual([
+      'Scanning files...\n',
+      ...(timestamps
+        ? [5, 10, 25, 30, 95, 100].map(pct => `Resolving refs... (${pct}%)\n`)
+        : ['Resolving refs...\n']),
+      'Finalizing database...\n',
+    ]);
   });
 
   it.each([

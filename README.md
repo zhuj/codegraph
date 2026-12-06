@@ -638,8 +638,14 @@ and the final edge merge avoids an extra flattened copy of every pass result.
 To diagnose the remaining expensive passes on a particular project:
 
 ```bash
-CODEGRAPH_SYNTH_TIMINGS=1 codegraph index
+CODEGRAPH_SYNTH_TIMINGS=all codegraph index --verbose --timestamps 2>&1 | tee index.log
 ```
+
+`--timestamps` works with `codegraph index` and `codegraph sync`. It prefixes
+stdout and stderr lines with ISO 8601 UTC timestamps such as
+`2026-12-04T12:34:56.789Z` and keeps progress on separate lines, even in a terminal.
+Measured operations report periodic percentages; steps without a known total
+do not. Linking percentages describe the whole linking phase, not individual passes.
 
 Use `CODEGRAPH_SYNTH_TIMINGS=all` to include short passes. The
 `callback-synthesis` total includes publication on sync; worker pass timings

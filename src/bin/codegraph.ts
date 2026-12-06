@@ -63,6 +63,7 @@ import { ansiColorsEnabled } from '../ui/color';
 import { buildNode25BlockBanner, buildNodeTooOldBanner, MIN_NODE_MAJOR } from './node-version-check';
 import { unsupportedBunReason } from '../runtime';
 import { installFatalHandlers } from './fatal-handler';
+import { enableDiagnosticTimestamps } from './diagnostic-timestamps';
 import { relaunchWithWasmRuntimeFlagsIfNeeded } from '../extraction/wasm-runtime-flags';
 import { installCommandSupervision, watchParent } from './command-supervision';
 import { EXTRACTION_VERSION } from '../extraction/extraction-version';
@@ -243,10 +244,13 @@ program
 // notice before the user ever sees the toggle.
 const TELEMETRY_FLUSH_COMMANDS = new Set(['init', 'uninit', 'index', 'sync', 'upgrade']);
 program.hook('preAction', (_thisCommand, actionCommand) => {
+  const name = actionCommand.name();
+  if ((name === 'index' || name === 'sync') && actionCommand.opts<{ timestamps?: boolean }>().timestamps) {
+    enableDiagnosticTimestamps();
+  }
   try {
     // The detached daemon re-invokes `serve --mcp` internally — not a user action.
     if (process.env.CODEGRAPH_DAEMON_INTERNAL) return;
-    const name = actionCommand.name();
     if (name === 'telemetry') return; // managing telemetry is not usage
     if (name === 'serve' && actionCommand.opts().telemetry === false) return;
     getTelemetry().recordUsage('cli_command', name, true);
@@ -300,7 +304,7 @@ function formatDuration(ms: number): string {
  * Create a plain-text progress callback for --verbose mode.
  * No animations, no ANSI tricks — just timestamped lines to stdout.
  */
-function createVerboseProgress(): (progress: IndexProgress) => void {
+function createVerboseProgress(timestamps = false): (progress: IndexProgress) => void {
   let lastPhase = '';
   let lastPct = -1;
   let lastDetail: string | undefined;
@@ -326,9 +330,12 @@ function createVerboseProgress(): (progress: IndexProgress) => void {
     if (progress.total > 0) {
       const pct = Math.floor((progress.current / progress.total) * 100);
       // Log every 5% to keep output manageable
-      if (pct >= lastPct + 5 || progress.current === progress.total) {
+      const first = timestamps && lastPct < 0;
+      const complete = progress.current === progress.total && (!timestamps || pct !== lastPct);
+      if (first || pct >= lastPct + 5 || complete) {
         lastPct = pct;
-        console.log(`[${elapsed}s]   ${progress.current}/${progress.total} (${pct}%)${progress.currentFile ? ` ${getGlyphs().dash} ${progress.currentFile}` : ''}`);
+        const scope = timestamps && progress.phase === 'linking' ? ' of linking' : '';
+        console.log(`[${elapsed}s]   ${progress.current}/${progress.total} (${pct}%${scope})${progress.currentFile ? ` ${getGlyphs().dash} ${progress.currentFile}` : ''}`);
       }
     } else if (progress.current > 0) {
       // Scanning phase (no total yet) — log periodically
@@ -949,14 +956,14 @@ function nestedWorkspaceRoot(pathArg?: string): string | null {
 async function registerFromCli(
   start: string,
   workspaceRoot: string,
-  options: { quiet?: boolean; verbose?: boolean }
+  options: { quiet?: boolean; verbose?: boolean; timestamps?: boolean }
 ): Promise<void> {
   try {
     const { registerWorkspace } = await import('../workspace-registration');
-    const progress = !options.quiet && !options.verbose ? createShimmerProgress(workspaceRoot) : undefined;
+    const progress = !options.quiet && !options.verbose ? createShimmerProgress(workspaceRoot, options.timestamps) : undefined;
     const result = await registerWorkspace(start, {
       allowInitialize: false,
-      onProgress: options.verbose && !options.quiet ? createVerboseProgress() : progress?.onProgress,
+      onProgress: options.verbose && !options.quiet ? createVerboseProgress(options.timestamps) : progress?.onProgress,
       activity: progress?.activity,
     }).finally(() => progress?.stop());
     if (!options.quiet) {
@@ -1071,8 +1078,9 @@ program
   .option('-f, --force', 'Index even if the path looks like your home directory or a filesystem root')
   .option('-q, --quiet', 'Suppress progress output')
   .option('-v, --verbose', 'Show detailed worker lifecycle and memory info')
+  .option('--timestamps', 'Prefix output lines with UTC timestamps and use plain progress')
   .action(async (pathArg: string | undefined, options: {
-    force?: boolean; quiet?: boolean; verbose?: boolean; reuse?: boolean; resume?: boolean;
+    force?: boolean; quiet?: boolean; verbose?: boolean; reuse?: boolean; resume?: boolean; timestamps?: boolean;
   }) => {
     const ancestor = options.resume || options.reuse ? null : nestedWorkspaceRoot(pathArg);
     if (ancestor) {
@@ -1137,10 +1145,10 @@ program
               const clack = await importESM('@clack/prompts');
               clack.intro('Resuming interrupted index');
               if (options.verbose) {
-                await CodeGraph.resumeIndex(projectPath, { onProgress: createVerboseProgress(), verbose: true });
+                await CodeGraph.resumeIndex(projectPath, { onProgress: createVerboseProgress(options.timestamps), verbose: true });
               } else {
                 process.stdout.write(`${colors.dim}${getGlyphs().rail}${colors.reset}\n`);
-                const progress = createShimmerProgress(projectPath);
+                const progress = createShimmerProgress(projectPath, options.timestamps);
                 await CodeGraph.resumeIndex(projectPath, {
                   onProgress: progress.onProgress, activity: progress.activity,
                 }).finally(() => progress.stop());
@@ -1174,10 +1182,10 @@ program
               // (#1156) renders identically.
               const renderIndex = async (): Promise<IndexResult> => {
                 if (options.verbose) {
-                  return await index({ onProgress: createVerboseProgress(), verbose: true });
+                  return await index({ onProgress: createVerboseProgress(options.timestamps), verbose: true });
                 }
                 process.stdout.write(`${colors.dim}${getGlyphs().rail}${colors.reset}\n`);
-                const progress = createShimmerProgress(projectPath);
+                const progress = createShimmerProgress(projectPath, options.timestamps);
                 return await index({ onProgress: progress.onProgress, activity: progress.activity }).finally(() => progress.stop());
               };
 
@@ -1229,9 +1237,12 @@ program
   .command('sync [path]')
   .description('Sync changes since last index')
   .option('-q, --quiet', 'Suppress output (for git hooks)')
+  .option('--timestamps', 'Prefix output lines with UTC timestamps and use plain progress')
   .option('--verify-content', 'Check file contents even when size and modification time match')
   .addOption(new Option('--background', 'Honor the workspace background policy (managed Git hooks)').hideHelp())
-  .action(async (pathArg: string | undefined, options: { quiet?: boolean; background?: boolean; verifyContent?: boolean }) => {
+  .action(async (pathArg: string | undefined, options: {
+    quiet?: boolean; background?: boolean; verifyContent?: boolean; timestamps?: boolean;
+  }) => {
     const projectPath = resolveProjectPath(pathArg);
 
     try {
@@ -1267,7 +1278,7 @@ program
         clack.intro('Syncing CodeGraph');
 
         process.stdout.write(`${colors.dim}${getGlyphs().rail}${colors.reset}\n`);
-        const progress = createShimmerProgress(projectPath);
+        const progress = createShimmerProgress(projectPath, options.timestamps);
 
         const result = await cg.sync({
           onProgress: progress.onProgress,
