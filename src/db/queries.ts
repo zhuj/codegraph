@@ -751,10 +751,10 @@ export class QueryBuilder {
   private static readonly BATCH_SIZES: readonly number[] = [128, 32, 8, 1];
 
   /**
-   * Run `rows` through a multi-row `INSERT` built as `head + (tuple,)*n`,
-   * decomposed greedily into the cached batch sizes. Preserves row order.
+   * Run `rows` through a multi-row `INSERT`, decomposed greedily into the
+   * cached batch sizes. A custom statement must also preserve input order.
    */
-  private runBatched(kind: string, head: string, tuple: string, rows: unknown[][]): void {
+  private runBatched(kind: string, head: string | ((size: number) => string), tuple: string, rows: unknown[][]): void {
     if (rows.length === 0) return;
     let i = 0;
     for (const size of QueryBuilder.BATCH_SIZES) {
@@ -762,7 +762,7 @@ export class QueryBuilder {
         const key = `${kind}:${size}`;
         let stmt = this.batchStmts.get(key);
         if (!stmt) {
-          stmt = this.db.prepare(head + new Array(size).fill(tuple).join(','));
+          stmt = this.db.prepare(typeof head === 'string' ? head + new Array(size).fill(tuple).join(',') : head(size));
           this.batchStmts.set(key, stmt);
         }
         if (size === 1) {
@@ -780,7 +780,7 @@ export class QueryBuilder {
     }
   }
 
-  constructor(db: SqliteDatabase) {
+  constructor(db: SqliteDatabase, private readonly stagedEdgeBatchSql?: (size: number) => string) {
     this.db = db;
     // Detect FTS5 availability once (#1532)
     try {
@@ -3205,7 +3205,8 @@ export class QueryBuilder {
       }
       this.runBatched(
         'insertEdges',
-        'INSERT OR IGNORE INTO edges (source, target, kind, metadata, line, col, provenance) VALUES ',
+        this.stagedEdgeBatchSql ??
+          'INSERT OR IGNORE INTO edges (source, target, kind, metadata, line, col, provenance) VALUES ',
         '(?,?,?,?,?,?,?)',
         rows
       );

@@ -660,6 +660,28 @@ node scripts/benchmark-synthesis-tail.cjs /path/to/updated/dist
 Compare the output edge digests as well as timings. These isolated pass timings
 are not a promise of the same speedup for a complete project index.
 
+#### Experimental synthesis scratch database
+
+```bash
+CODEGRAPH_SYNTHESIS_STAGE_DB=1 codegraph sync /path/to/project
+```
+
+When a sync runs synthesis, this opt-in puts staged edges and their indexes
+in `stage.db` inside a unique, private `codegraph-synthesis-*`
+subdirectory beside the main index database. The default is unchanged: staged
+edges use SQLite's file-backed TEMP storage. The old-edge snapshot and staged
+input paths still use TEMP, and published edges and input dependencies still
+commit together in the main index.
+
+The named file keeps stage storage on the index's filesystem so you can measure
+its disk usage and tune it separately. It is not a cache or a resume point. The
+page cache has an 8 MiB target, not a hard memory or disk limit. Allow room for
+the staged edges, their indexes, and SQLite's rollback journal. The stage closes
+and removes its own directory on normal exit; a crash or cleanup error can leave
+it behind, and later runs never reuse it. No speedup is expected from this change alone:
+the default already spills to disk, and the same linking and publication work
+still runs.
+
 ### `codegraph affected`
 
 Traces import dependencies transitively to find which test files are affected by changed source files.

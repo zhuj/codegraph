@@ -6,7 +6,7 @@ import { DatabaseConnection } from '../src/db';
 import { QueryBuilder } from '../src/db/queries';
 import { SynthesisStage, SYNTHESIZED_EDGE } from '../src/db/synthesis-stage';
 import type { SqliteDatabase } from '../src/db/sqlite-adapter';
-import type { EdgeKind } from '../src/types';
+import type { Edge, EdgeKind } from '../src/types';
 
 interface StoredEdge {
   source: string;
@@ -30,13 +30,14 @@ function put(db: SqliteDatabase, edge: StoredEdge): void {
     .run(edge.source, edge.target, edge.kind, edge.metadata, edge.line, edge.col, edge.provenance);
 }
 
-describe('synthesis publication', () => {
+describe.each(['temp', 'synthesis_stage'] as const)('synthesis publication (%s)', schema => {
   let dir: string;
   let connection: DatabaseConnection;
   let raw: SqliteDatabase;
   let stage: SynthesisStage | undefined;
 
   beforeEach(() => {
+    vi.stubEnv('CODEGRAPH_SYNTHESIS_STAGE_DB', schema === 'synthesis_stage' ? '1' : undefined);
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-synthesis-publication-'));
     connection = DatabaseConnection.initialize(path.join(dir, 'index.db'));
     raw = connection.getDb();
@@ -52,6 +53,7 @@ describe('synthesis publication', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     stage?.close();
     stage = undefined;
@@ -67,6 +69,57 @@ describe('synthesis publication', () => {
     const insert = stage!.db.prepare('INSERT INTO temp.synthesis_inputs(file_path) VALUES (?)');
     for (const file of files) insert.run(file);
   };
+
+  it('matches trigger staging in payload and row order when bulk inserts bypass the view trigger', () => {
+    put(raw, owned({ line: null, metadata: 'malformed base' }));
+    put(raw, owned({ line: 9 }));
+    const candidate = openStage();
+    vi.stubEnv('CODEGRAPH_SYNTHESIS_STAGE_DB', undefined);
+    const reference = new SynthesisStage(connection.getPath());
+    try {
+      const base = { source: 'a', target: 'b', kind: 'calls' } as const;
+      const batch: Edge[] = [
+        { ...base, line: -1, column: -1 },
+        { ...base, source: 'missing', line: 2 },
+        { ...base, target: 'missing', line: 3 },
+        { ...base, line: 9, metadata: { synthesizedBy: 'new-pass' } },
+        { ...base, kind: 'contains', metadata: { synthesizedBy: 'first' } },
+        { ...base, kind: 'contains', line: -1, column: -1, provenance: 'heuristic' },
+        ...Array.from({ length: 128 }, (_, i) => ({ ...base, line: 200 - i, column: 0 })),
+        { ...base, kind: 'contains', metadata: { synthesizedBy: 'later-batch' } },
+      ];
+      const readStage = (db: SqliteDatabase, storage: typeof schema) => db.prepare(
+        `SELECT id, ${fields} FROM ${storage}.synthesis_edges ORDER BY id`
+      ).all();
+
+      new QueryBuilder(reference.db).insertEdges(batch);
+      candidate.db.exec('DROP TRIGGER temp.synthesis_insert');
+      candidate.queries.insertEdges(batch);
+
+      expect(readStage(candidate.db, schema)).toEqual(readStage(reference.db, 'temp'));
+    } finally {
+      reference.close();
+    }
+  });
+
+  it('exposes staged prerequisites on the writer connection only and rolls them back with the transaction', () => {
+    const candidate = openStage();
+    const readPrerequisites = (db: SqliteDatabase) => db.prepare(
+      `SELECT kind FROM edges WHERE source = 'a' ORDER BY kind`
+    ).all();
+    const rollback = new Error('test rollback');
+
+    expect(() => candidate.db.transaction(() => {
+      candidate.queries.insertEdges([{ source: 'a', target: 'b', kind: 'contains' }]);
+      expect(readPrerequisites(candidate.db)).toEqual([{ kind: 'contains' }]);
+      candidate.queries.insertEdges([{ source: 'a', target: 'c', kind: 'implements' }]);
+      expect(readPrerequisites(candidate.db)).toEqual([{ kind: 'contains' }, { kind: 'implements' }]);
+      expect(readPrerequisites(raw)).toEqual([]);
+      throw rollback;
+    })()).toThrow(rollback);
+
+    expect(readPrerequisites(candidate.db)).toEqual([]);
+  });
 
   it('leaves identical edge payloads, row IDs and inputs unwritten', async () => {
     const base = owned({ line: 0, metadata: 'malformed ordinary metadata', provenance: 'heuristic' });
@@ -429,7 +482,7 @@ describe('synthesis publication', () => {
     const baseBefore = rows().find(row => row.line === count + 1);
     openStage();
     stage!.db.transaction(() => {
-      const insert = stage!.db.prepare(`INSERT INTO temp.synthesis_edges (id, ${fields}) VALUES (?, 'a', 'b', 'calls', ?, ?, NULL, NULL)`);
+      const insert = stage!.db.prepare(`INSERT INTO ${schema}.synthesis_edges (id, ${fields}) VALUES (?, 'a', 'b', 'calls', ?, ?, NULL, NULL)`);
       for (let index = 0; index < count; index++) {
         insert.run(firstId + index * 13, '{"synthesizedBy":"new"}', index + 1);
       }

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { logWarn } from '../errors';
 import { reportCurrentDirectory } from '../progress-activity';
 import { createDatabase, type SqliteDatabase, type SqliteStatement } from './sqlite-adapter';
 import { QueryBuilder } from './queries';
@@ -5,6 +8,26 @@ import { createYielder } from '../resolution/cooperative-yield';
 
 // Ownership is independent of provenance: Go method containment is structural.
 export const SYNTHESIZED_EDGE = "CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.synthesizedBy') END IS NOT NULL";
+
+const EDGE_COLUMNS = 'source, target, kind, metadata, line, col, provenance';
+
+function noBaseEdge(row: 'NEW' | 'incoming'): string {
+  return `NOT EXISTS (
+    SELECT 1 FROM main.edges WHERE source = ${row}.source AND target = ${row}.target
+      AND kind = ${row}.kind AND IFNULL(line, -1) = IFNULL(${row}.line, -1)
+      AND IFNULL(col, -1) = IFNULL(${row}.col, -1)
+      AND NOT COALESCE((${SYNTHESIZED_EDGE}), 0)
+  )`;
+}
+
+function stagedEdgeBatchSql(table: string, size: number): string {
+  // The ordinal preserves first-wins conflicts and staged row IDs. The
+  // identity index normalizes NULL coordinates without changing their payload.
+  const values = Array.from({ length: size }, (_, i) => `(${i},?,?,?,?,?,?,?)`).join(',');
+  return `WITH incoming(ordinal, ${EDGE_COLUMNS}) AS (VALUES ${values})
+    INSERT OR IGNORE INTO ${table} (${EDGE_COLUMNS})
+    SELECT ${EDGE_COLUMNS} FROM incoming WHERE ${noBaseEdge('incoming')} ORDER BY ordinal`;
+}
 
 export interface SynthesisPublishProgress {
   stage: 'waiting' | 'preparing' | 'comparing' | 'removing' | 'inserting' | 'inputs'
@@ -32,8 +55,12 @@ function idPages(db: SqliteDatabase, table: string): { first: SqliteStatement; a
 export class SynthesisStage {
   readonly db: SqliteDatabase;
   readonly queries: QueryBuilder;
+  private readonly edgeTable: 'temp.synthesis_edges' | 'synthesis_stage.synthesis_edges';
+  private scratchDir?: string;
 
   constructor(dbPath: string) {
+    const schema = process.env.CODEGRAPH_SYNTHESIS_STAGE_DB === '1' ? 'synthesis_stage' : 'temp';
+    this.edgeTable = `${schema}.synthesis_edges`;
     this.db = createDatabase(dbPath).db;
     try {
       this.db.pragma('busy_timeout = 5000');
@@ -45,36 +72,43 @@ export class SynthesisStage {
       // the ID-only reconciliation snapshot spill to disk, not a growing JS set.
       this.db.pragma('cache_size = -64000');
       this.db.pragma('temp_store = FILE');
+      if (schema === 'synthesis_stage') {
+        // SQLite requires an unqualified DML target in the TEMP trigger. On
+        // this private connection only main could shadow the attached table.
+        if (this.db.prepare(`SELECT 1 FROM main.sqlite_schema
+          WHERE name = 'synthesis_edges' COLLATE NOCASE AND type IN ('table', 'view')`).get()) {
+          throw new Error('Cannot attach synthesis stage: main.synthesis_edges would shadow the staging trigger target');
+        }
+        // Keep the stage on the index's filesystem, not the OS temp volume.
+        this.scratchDir = mkdtempSync(resolve(dirname(dbPath), 'codegraph-synthesis-'));
+        this.db.prepare('ATTACH DATABASE ? AS synthesis_stage').run(join(this.scratchDir, 'stage.db'));
+        this.db.pragma('synthesis_stage.journal_mode = DELETE');
+        this.db.pragma('synthesis_stage.cache_size = -8192');
+      }
       this.db.exec(`
         CREATE TEMP TABLE synthesis_inputs (file_path TEXT PRIMARY KEY);
-        CREATE TEMP TABLE synthesis_edges (
+        CREATE TABLE ${this.edgeTable} (
           id INTEGER PRIMARY KEY, source TEXT, target TEXT, kind TEXT,
           metadata TEXT, line INTEGER, col INTEGER, provenance TEXT
         );
-        CREATE UNIQUE INDEX temp.synthesis_identity ON synthesis_edges
+        CREATE UNIQUE INDEX ${schema}.synthesis_identity ON synthesis_edges
           (source, target, kind, IFNULL(line, -1), IFNULL(col, -1));
-        CREATE INDEX temp.synthesis_source ON synthesis_edges(source, kind);
-        CREATE INDEX temp.synthesis_target ON synthesis_edges(target, kind);
+        CREATE INDEX ${schema}.synthesis_source ON synthesis_edges(source, kind);
+        CREATE INDEX ${schema}.synthesis_target ON synthesis_edges(target, kind);
         CREATE TEMP TABLE synthesis_old_edges (id INTEGER PRIMARY KEY);
         CREATE TEMP VIEW edges AS
           SELECT * FROM main.edges WHERE NOT COALESCE((${SYNTHESIZED_EDGE}), 0)
-          UNION ALL SELECT * FROM synthesis_edges;
+          UNION ALL SELECT * FROM ${this.edgeTable};
         CREATE TEMP TRIGGER synthesis_insert INSTEAD OF INSERT ON edges BEGIN
-          INSERT OR IGNORE INTO synthesis_edges
-            (source, target, kind, metadata, line, col, provenance)
+          INSERT OR IGNORE INTO synthesis_edges (${EDGE_COLUMNS})
           SELECT NEW.source, NEW.target, NEW.kind, NEW.metadata, NEW.line, NEW.col, NEW.provenance
-          WHERE NOT EXISTS (
-            SELECT 1 FROM main.edges WHERE source = NEW.source AND target = NEW.target
-              AND kind = NEW.kind AND IFNULL(line, -1) = IFNULL(NEW.line, -1)
-              AND IFNULL(col, -1) = IFNULL(NEW.col, -1)
-              AND NOT COALESCE((${SYNTHESIZED_EDGE}), 0)
-          );
+          WHERE ${noBaseEdge('NEW')};
         END;
       `);
       this.db.pragma('temp.cache_size = -8192');
-      this.queries = new QueryBuilder(this.db);
+      this.queries = new QueryBuilder(this.db, size => stagedEdgeBatchSql(this.edgeTable, size));
     } catch (error) {
-      this.db.close();
+      this.close();
       throw error;
     }
   }
@@ -156,7 +190,7 @@ export class SynthesisStage {
       const remove = this.db.prepare(`DELETE FROM main.edges WHERE id IN (
           SELECT id FROM temp.synthesis_old_edges WHERE id >= ? AND id <= ?
         ) AND NOT EXISTS (
-          SELECT 1 FROM temp.synthesis_edges s
+          SELECT 1 FROM ${this.edgeTable} s
           WHERE s.source = main.edges.source AND s.target = main.edges.target
             AND s.kind = main.edges.kind
             AND IFNULL(s.line, -1) = IFNULL(main.edges.line, -1)
@@ -179,15 +213,15 @@ export class SynthesisStage {
       const insert = this.db.prepare(`INSERT OR IGNORE INTO main.edges
           (source, target, kind, metadata, line, col, provenance)
         SELECT source, target, kind, metadata, line, col, provenance
-        FROM temp.synthesis_edges s WHERE id >= ? AND id <= ?
+        FROM ${this.edgeTable} s WHERE id >= ? AND id <= ?
           AND NOT EXISTS (
             SELECT 1 FROM main.edges e
             WHERE e.source = s.source AND e.target = s.target AND e.kind = s.kind
               AND IFNULL(e.line, -1) = IFNULL(s.line, -1)
               AND IFNULL(e.col, -1) = IFNULL(s.col, -1)
           ) ORDER BY s.id`);
-      const stagedPages = idPages(this.db, 'temp.synthesis_edges');
-      stagedCount = this.db.prepare('SELECT COUNT(*) AS count FROM temp.synthesis_edges').get().count;
+      const stagedPages = idPages(this.db, this.edgeTable);
+      stagedCount = this.db.prepare(`SELECT COUNT(*) AS count FROM ${this.edgeTable}`).get().count;
       report('inserting', 0, stagedCount);
       let stagedPage: IdPage = stagedPages.first.get();
       let examined = 0;
@@ -250,5 +284,15 @@ export class SynthesisStage {
 
   close(): void {
     this.db.close();
+    if (this.scratchDir) {
+      try {
+        rmSync(this.scratchDir, { recursive: true, force: true });
+        this.scratchDir = undefined;
+      } catch (error) {
+        // Unlinking disposable storage neither commits nor rolls back main.
+        if (!(error instanceof Error)) throw error;
+        logWarn('Could not remove synthesis scratch directory', { directory: this.scratchDir, error: error.message });
+      }
+    }
   }
 }
