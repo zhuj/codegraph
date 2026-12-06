@@ -2084,8 +2084,9 @@ export class QueryBuilder {
    */
   getPhpDocumentRootIncludes(prefix: string): Array<{ filePath: string; name: string }> {
     if (!this.stmts.getPhpDocumentRootIncludes) {
+      // Keep the text filters out of index selection without requiring the name index during recovery.
       this.stmts.getPhpDocumentRootIncludes = this.db.prepare(
-        "SELECT file_path AS filePath, name FROM nodes WHERE name >= ? AND name < ? AND kind = 'import' AND language = 'php' ORDER BY name, file_path"
+        "SELECT file_path AS filePath, name FROM nodes WHERE name >= ? AND name < ? AND +kind = 'import' AND +language = 'php' ORDER BY name, file_path"
       );
     }
     return this.stmts.getPhpDocumentRootIncludes.all(prefix, prefix + '￿') as Array<{ filePath: string; name: string }>;
