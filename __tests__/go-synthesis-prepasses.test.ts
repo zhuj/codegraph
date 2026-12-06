@@ -38,6 +38,22 @@ describe('Go synthesis prepasses', () => {
 
   const synthesize = () => synthesizeCallbackEdges(queries, new ReferenceResolver(root, queries).getResolutionContext());
 
+  it('links identical method types without reading Go parameter or alias declarations', async () => {
+    queries.insertNodes([
+      node('Contract', 'interface'), node('Match', 'struct'), node('Alias', 'type_alias'),
+      node('ContractRead', 'method', { name: 'Read', signature: 'Read(string) int' }),
+      node('MatchRead', 'method', { name: 'Read', signature: 'Read(string) int' }),
+    ]);
+    queries.insertEdges([contains('Contract', 'ContractRead'), contains('Match', 'MatchRead')]);
+    const context = new ReferenceResolver(root, queries).getResolutionContext();
+    const fileLines = vi.spyOn(context, 'getFileLines');
+
+    await synthesizeCallbackEdges(queries, context);
+
+    expect(queries.getIncomingEdges('Contract', ['implements']).map(edge => edge.source)).toEqual(['Match']);
+    expect(fileLines).not.toHaveBeenCalled();
+  });
+
   it('bounds method-set probes by the rare required method when the first required method is common', async () => {
     const common = 'CommonPrepassMethod';
     const rare = 'RarePrepassMethod';

@@ -1138,7 +1138,7 @@ async function goImplementsEdges(queries: QueryBuilder, ctx: ResolutionContext, 
   const embedMemo = new Map<string, string[]>();
   const typeIds = [...typeKind.keys()];
   for (let i = 0; i < typeIds.length; i += 2000) {
-    for (const e of queries.getOutgoingEdgesFrom(typeIds.slice(i, i + 2000), ['extends', 'implements'])) {
+    for (const e of queries.getOutgoingEdgesFrom(typeIds.slice(i, i + 2000), ['extends', 'implements'], { sourceBounded: true })) {
       if (!isEmbedding(e)) continue;
       const targets = embedMemo.get(e.source);
       if (targets) targets.push(e.target);
@@ -1340,23 +1340,52 @@ async function goImplementsEdges(queries: QueryBuilder, ctx: ResolutionContext, 
     }
     return names;
   };
+  // Keep complete membership by root for this pass only. A non-generic
+  // closure shares the empty set; an exact match never asks for either root.
+  const noParameters: ReadonlySet<string> = new Set();
+  const closureParameters = new Map<string, ReadonlySet<string>>();
+  const parametersOf = (id: string): ReadonlySet<string> => {
+    const cached = closureParameters.get(id);
+    if (cached) return cached;
+    let names: Set<string> | undefined;
+    for (const t of embedClosure(id)) {
+      for (const name of typeParameters(t)) (names ??= new Set()).add(name);
+    }
+    const result = names ?? noParameters;
+    closureParameters.set(id, result);
+    return result;
+  };
+  const open = (type: string, implementerId: string, interfaceId: string): boolean => {
+    aliases ??= new Set(goImplementers.filter((n) => n.kind === 'type_alias' && isGoTrueAlias(n, ctx)).map((n) => n.name));
+    let implementerParameters: ReadonlySet<string> | undefined;
+    let interfaceParameters: ReadonlySet<string> | undefined;
+    for (const word of type.split(/\W+/)) {
+      if (aliases.has(word) || (implementerParameters ??= parametersOf(implementerId)).has(word) ||
+        (interfaceParameters ??= parametersOf(interfaceId)).has(word)) return true;
+    }
+    return false;
+  };
   // Go wants each method's types to be the interface's. A declaration at
   // another count is the gRPC server `wantedArities` lets through: the
   // parameters are its service's, not the client's.
   const typesFit = (s: Node, iface: Node): boolean => {
-    aliases ??= new Set(goImplementers.filter((n) => n.kind === 'type_alias' && isGoTrueAlias(n, ctx)).map((n) => n.name));
-    const known = aliases;
-    const parameters = new Set([...embedClosure(s.id), ...embedClosure(iface.id)].flatMap(typeParameters));
-    const open = (type: string | null): boolean => type === null ||
-      type.split(/\W+/).some((word) => known.has(word) || parameters.has(word));
-    const sameType = (a: string | null, b: string | null): boolean => a === b || open(a) || open(b);
     const have = methodTypes(s.id);
-    for (const [name, wantedTypes] of methodTypes(iface.id)) {
+    methods: for (const [name, wantedTypes] of methodTypes(iface.id)) {
       const got = have.get(name);
       if (!wantedTypes || !got) continue;
-      const fits = wantedTypes.some((want) => got.some((type) =>
-        type.length !== want.length || type.every((t, i) => sameType(t, want[i]!))));
-      if (!fits) return false;
+      for (const want of wantedTypes) {
+        candidate: for (const type of got) {
+          if (type.length !== want.length) continue methods;
+          for (let i = 0; i < type.length; i++) {
+            const actual = type[i];
+            const expected = want[i];
+            if (actual === expected || actual == null || expected == null) continue;
+            if (!open(actual, s.id, iface.id) && !open(expected, s.id, iface.id)) continue candidate;
+          }
+          continue methods;
+        }
+      }
+      return false;
     }
     return true;
   };

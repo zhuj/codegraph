@@ -164,8 +164,16 @@ type Loader interface {
 	Load() string
 }
 
+type NumberLoader interface {
+	Load() int
+}
+
 type Holder struct {
 	Base[string]
+}
+
+type Outer struct {
+	Holder
 }
 `,
   // A type that holds a list of its own isn't compared.
@@ -263,8 +271,9 @@ describe('go-implements compares what the signatures say of the types', () => {
     expect(implementers('Getter')).toEqual(['Text']);
   });
 
-  it('reads what a generic base promotes with its parameters', () => {
-    expect(implementers('Loader')).toEqual(['Base', 'Holder']);
+  it('reads what a generic base promotes transitively when matching multiple interfaces', () => {
+    expect(implementers('Loader')).toEqual(['Base', 'Holder', 'Outer']);
+    expect(implementers('NumberLoader')).toEqual(['Base', 'Holder', 'Outer']);
   });
 
   it('leaves a type with a list of its own uncompared', () => {
