@@ -1827,6 +1827,7 @@ async function interfaceOverrideEdges(queries: QueryBuilder, ctx: ResolutionCont
   // its own.
   const goPromotion = goPromotions(queries, methodsOf);
   const promoted: { cls: Node; methods: Node[]; left: number }[] = [];
+  const methodName = (m: Node): string => m.name;
   for (const candidates of queries.iterateOverrideCandidateBatches('interface')) {
   await onYield();
   for (const [classId, sups] of candidates) {
@@ -1840,6 +1841,8 @@ async function interfaceOverrideEdges(queries: QueryBuilder, ctx: ResolutionCont
     // interfaces it embeds, which provide whatever it lacks themselves.
     const goStruct = cls.language === 'go' && cls.kind === 'struct';
     if (implMethods.length === 0 && !(goStruct && sups.some((s) => s.provenance === 'heuristic'))) continue;
+    let implsByName: Map<string, Node[]> | undefined;
+    let implsByGoKey: Map<string, Node[]> | undefined;
     for (const sup of sups) {
       const base = queries.getNodeById(sup.target);
       if (!base || !IFACE_OVERRIDE_LANGS.has(base.language) || base.id === cls.id) continue;
@@ -1860,12 +1863,18 @@ async function interfaceOverrideEdges(queries: QueryBuilder, ctx: ResolutionCont
       // interface's unexported method is matched in its own package only
       // (goMethodKey): a namesake the type declares elsewhere is another
       // method, and the one the interface asks for is promoted.
-      const keyOf = base.language === 'go' && base.kind === 'interface' ? goMethodKey : (m: Node): string => m.name;
-      const implsByKey = new Map<string, Node[]>();
-      for (const m of implMethods) {
-        const key = keyOf(m);
-        const arr = implsByKey.get(key);
-        if (arr) arr.push(m); else implsByKey.set(key, [m]);
+      const usesGoKey = base.language === 'go' && base.kind === 'interface';
+      const keyOf = usesGoKey ? goMethodKey : methodName;
+      let implsByKey = usesGoKey ? implsByGoKey : implsByName;
+      if (!implsByKey) {
+        implsByKey = new Map();
+        for (const m of implMethods) {
+          const key = keyOf(m);
+          const arr = implsByKey.get(key);
+          if (arr) arr.push(m); else implsByKey.set(key, [m]);
+        }
+        if (usesGoKey) implsByGoKey = implsByKey;
+        else implsByName = implsByKey;
       }
       let added = 0;
       const unmatched: Node[] = [];

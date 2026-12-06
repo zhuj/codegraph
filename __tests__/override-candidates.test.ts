@@ -99,6 +99,48 @@ describe('override candidate narrowing', () => {
     expect(outgoing.mock.calls.map(([id]) => id)).not.toContain('stale');
   });
 
+  it('keeps ordered, independently capped dispatch when bases reuse or switch keying modes', async () => {
+    // Both keying modes on one candidate exercise the pass directly, independent of extraction.
+    const names = Array.from({ length: 41 }, (_, i) => `run${String(i).padStart(2, '0')}`);
+    const methods = [
+      ...names.flatMap((name) => [
+        node(`swift-${name}`, 'method', 'swift', 'Protocol.swift', { name }),
+        node(`impl-${name}`, 'method', 'go', 'pkg/impl.go', { name }),
+      ]),
+      ...['go-first', 'go-second', 'go-foreign'].map((id) => node(
+        `${id}-method`, 'method', 'go', id === 'go-foreign' ? 'other/api.go' : 'pkg/api.go', { name: 'run40' },
+      )),
+    ];
+    queries.insertNodes([
+      node('impl', 'class', 'swift', 'Impl.swift'),
+      node('swift-base', 'interface', 'swift', 'Protocol.swift', { name: 'Protocol' }),
+      node('swift-extension', 'class', 'swift', 'Protocol.swift', { name: 'Protocol' }),
+      ...['go-first', 'go-second', 'go-foreign'].map((id) => node(id, 'interface', 'go', 'api.go')),
+      ...methods,
+    ]);
+    queries.insertEdges([
+      { source: 'impl', target: 'swift-base', kind: 'extends' },
+      ...['go-second', 'go-foreign', 'go-first'].map((id) => ({
+        source: 'impl', target: id, kind: 'implements' as const,
+      })),
+      ...names.flatMap((name) => [
+        { source: 'swift-extension', target: `swift-${name}`, kind: 'contains' as const },
+        { source: 'impl', target: `impl-${name}`, kind: 'contains' as const },
+      ]),
+      ...['go-first', 'go-second', 'go-foreign'].map((id) => ({
+        source: id, target: `${id}-method`, kind: 'contains' as const,
+      })),
+    ]);
+
+    const edges = await run('ifaceEdges', queries);
+
+    expect(edges.map(({ source, target }) => [source, target])).toEqual([
+      ...names.slice(0, 40).map((name) => [`swift-${name}`, `impl-${name}`]),
+      ['go-first-method', 'impl-run40'],
+      ['go-second-method', 'impl-run40'],
+    ]);
+  });
+
   it.each([false, true])('preserves C++ containment and overload precedence (staged: %s)', async (staged) => {
     queries.insertNodes([
       node('base', 'class', 'cpp', 'base.h'),
