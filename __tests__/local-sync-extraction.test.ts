@@ -133,24 +133,53 @@ describe('subtree extraction sync', () => {
     expect(queries.getFileByPath(selected)).toEqual(before);
   });
 
-  it.runIf(process.platform !== 'win32')('does not follow a retargeted file outside the subtree', async () => {
-    execFileSync('git', ['init', '--quiet', root]);
+  it.runIf(process.platform !== 'win32').each(['git', 'walk'])('ignores an out-of-scope file symlink via %s', async (mode) => {
+    if (mode === 'git') execFileSync('git', ['init', '--quiet', root]);
     write(selected, 'export function oldLocal() {}');
     write(sibling, 'export function unrelatedTarget() {}');
-    execFileSync('git', ['add', '--', selected], { cwd: root });
+    if (mode === 'git') execFileSync('git', ['add', '--', selected], { cwd: root });
     await extraction.indexAll();
     const before = queries.getFileByPath(selected);
     fs.unlinkSync(path.join(root, selected));
     fs.symlinkSync(path.join('..', 'app-other', 'sentinel.ts'), path.join(root, selected));
+    const added = 'packages/app/new.ts';
+    write(added, 'export function newLocal() {}');
     vi.clearAllMocks();
 
     const result = await extraction.sync(undefined, undefined, undefined, undefined, { local });
 
-    expect(result.failedDiscoveryPaths).toEqual([selected]);
+    expect(result.failedDiscoveryPaths).toBeUndefined();
+    expect(result.failedFilePaths).toBeUndefined();
+    expect(result.addedFilePaths).toEqual([added]);
     expect(result.filesRemoved).toBe(0);
     expect(queries.getFileByPath(selected)).toEqual(before);
     expect([...vi.mocked(fs.openSync).mock.calls, ...vi.mocked(fsp.stat).mock.calls]
       .some(([target]) => target === path.join(root, sibling))).toBe(false);
+  });
+
+  it.runIf(process.platform !== 'win32').each(['git', 'walk'])('preserves indexed descendants of an ignored directory symlink via %s', async (mode) => {
+    if (mode === 'git') execFileSync('git', ['init', '--quiet', root]);
+    const aliasedDirectory = 'packages/app/alias';
+    const indexedChild = `${aliasedDirectory}/old.ts`;
+    write(indexedChild, 'export function priorChild() {}');
+    write(sibling, 'export function unrelatedTarget() {}');
+    if (mode === 'git') execFileSync('git', ['add', '--', indexedChild], { cwd: root });
+    await extraction.indexAll();
+    const before = queries.getFileByPath(indexedChild);
+    expect(before).not.toBeNull();
+    fs.rmSync(path.join(root, aliasedDirectory), { recursive: true });
+    fs.symlinkSync(path.join('..', 'app-other'), path.join(root, aliasedDirectory), 'dir');
+    vi.clearAllMocks();
+
+    const result = await extraction.sync(undefined, undefined, undefined, undefined, { local });
+
+    expect(result.failedDiscoveryPaths).toBeUndefined();
+    expect(result.failedFilePaths).toBeUndefined();
+    expect(result.filesRemoved).toBe(0);
+    expect(queries.getFileByPath(indexedChild)).toEqual(before);
+    expect(queries.getFileByPath(`${aliasedDirectory}/sentinel.ts`)).toBeNull();
+    expect(vi.mocked(fs.readdirSync).mock.calls.some(([target]) =>
+      target === path.join(root, aliasedDirectory) || target === path.dirname(path.join(root, sibling)))).toBe(false);
   });
 
   it('finds an opted-in embedded repository below a collapsed ignored parent', async () => {

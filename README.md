@@ -574,10 +574,11 @@ reads more files and still honors scan scope and source size limits.
 Use `codegraph sync --local packages/api` to update only additions, edits, and
 deletions in one subdirectory. The directory can be absolute or relative to the
 indexed project root. The workspace’s scan scope and ignore rules still apply.
-Source changes elsewhere are left for a plain `codegraph sync`, which also
-finishes deferred linking and applies current framework detection. Add
-`--verify-content` to check even files in the subtree whose metadata has not
-changed.
+Symlinks that resolve outside the selected directory are skipped without
+changing any existing index entries for those paths. A plain `codegraph sync`
+picks up changes elsewhere, finishes deferred linking, and applies current
+framework detection. Add `--verify-content` to check files in the subtree
+whose metadata has not changed.
 
 Use `codegraph index --reuse` to scan an initialized workspace without replacing
 its database. CodeGraph checks file contents, reuses compatible unchanged results,

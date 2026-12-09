@@ -294,7 +294,7 @@ type SyncPathObservation =
   | { kind: 'unknown'; error: unknown };
 
 type TrackedPathCheck<Probe> =
-  | { kind: 'wipe' | 'excluded' | 'uncovered' }
+  | { kind: 'wipe' | 'excluded' | 'uncovered' | 'skipped' }
   | { kind: 'probe'; listed: boolean; probe: Probe };
 
 function syncPathFromStat(stat: fs.Stats): SyncPathObservation {
@@ -345,11 +345,11 @@ function discoveryFailureReporter(rootDir: string, onFailure?: OnDiscoveryFailur
   };
 }
 
-function failedDiscoveryCovers(failures: ReadonlySet<string>, filePath: string): boolean {
-  if (failures.size === 0) return false;
-  if (failures.has('.') || failures.has(filePath)) return true;
+function pathCoveredBy(paths: ReadonlySet<string>, filePath: string): boolean {
+  if (paths.size === 0) return false;
+  if (paths.has('.') || paths.has(filePath)) return true;
   for (let slash = filePath.lastIndexOf('/'); slash > 0; slash = filePath.lastIndexOf('/', slash - 1)) {
-    if (failures.has(filePath.slice(0, slash))) return true;
+    if (paths.has(filePath.slice(0, slash))) return true;
   }
   return false;
 }
@@ -366,15 +366,19 @@ export interface RegistrationScan {
 type DiscoveryScan = RegistrationScan & {
   readonly realRoot?: string;
   readonly indexedLanguage?: (filePath: string) => Language | undefined;
+  readonly skippedSymlinks?: Set<string>;
 };
 
-function localTargetPath(file: string, scan: DiscoveryScan, isDirectory = false): string {
+function localTargetPath(file: string, scan: DiscoveryScan, isDirectory = false): string | null {
   const real = fs.realpathSync(file);
   const physical = normalizePath(path.relative(scan.realRoot ?? scan.workspaceRoot, real));
   const logical = normalizePath(path.relative(scan.workspaceRoot, file));
   if (!escapesRoot(physical) && (inRegistrationScan(physical, scan, false) ||
       (isDirectory && (physical === scan.directory || (logical === physical && inRegistrationScan(physical, scan, true)))))) return real;
-  throw new Error(`Path resolves outside the local sync directory: ${logical}`);
+  // An out-of-scope target is intentional non-coverage, not a failed read
+  // or evidence that a previously indexed alias (or its children) is gone.
+  scan.skippedSymlinks?.add(logical);
+  return null;
 }
 
 /** A theme's marker can be in a sibling of the selected templates directory. */
@@ -4682,9 +4686,11 @@ export class ExtractionOrchestrator {
     const registration = policy.registration;
     const local = policy.local;
     const replayPaths = local || registration || interruptedInputs ? undefined : policy.replayPaths;
+    const skippedSymlinks = new Set<string>();
     const localScan: DiscoveryScan | undefined = local ? {
       workspaceRoot: this.rootDir, realRoot: fs.realpathSync(this.rootDir),
       indexedLanguage: (filePath) => this.queries.getFileByPath(filePath)?.language,
+      skippedSymlinks,
       directory: local.directory, retry: false, omitted: [],
     } : undefined;
     const narrowScan = localScan ?? registration;
@@ -4771,11 +4777,11 @@ export class ExtractionOrchestrator {
         try {
           // Check named ancestors in order so even a missing selected directory
           // below an escaping symlink is not mistaken for confirmed absence.
-          for (const rel of localDirectories(localScan.directory)) {
+          const contained = localDirectories(localScan.directory).every((rel) => {
             const target = localTargetPath(path.join(this.rootDir, rel), localScan, true);
-            if (!fs.statSync(target).isDirectory()) break;
-          }
-          currentFiles = await scan();
+            return target !== null && fs.statSync(target).isDirectory();
+          });
+          currentFiles = contained ? await scan() : [];
         } catch (error) {
           currentFiles = [];
           if (!isMissingPathError(error)) onDiscoveryFailure({ relativePath: localScan.directory, error });
@@ -4854,7 +4860,8 @@ export class ExtractionOrchestrator {
         return { kind: 'wipe' };
       }
       const listed = untrackedDiscovered.delete(filePath);
-      if (local && failedDiscoveryCovers(failedDiscoveryPaths, filePath)) return { kind: 'uncovered' };
+      if (pathCoveredBy(skippedSymlinks, filePath)) return { kind: 'skipped' };
+      if (local && pathCoveredBy(failedDiscoveryPaths, filePath)) return { kind: 'uncovered' };
       if (!listed) {
         if (isScoped) {
           return { kind: 'excluded' }; // scoped candidates were filtered by policy, not by I/O
@@ -4863,21 +4870,22 @@ export class ExtractionOrchestrator {
         if (!matchesScanDirectories(filePath, explicitScope.directories) || explicitScope.exclude?.ignores(filePath)) {
           return { kind: 'excluded' };
         }
-        if (failedDiscoveryCovers(failedDiscoveryPaths, filePath)) {
+        if (pathCoveredBy(failedDiscoveryPaths, filePath)) {
           return { kind: 'uncovered' };
         }
       }
       return { kind: 'probe', listed, probe: path.join(this.rootDir, filePath) };
     };
-    const applyTracked = (tracked: FileRecord, check: TrackedPathCheck<SyncPathObservation>): void => {
+    const applyTracked = (tracked: FileRecord, check: TrackedPathCheck<SyncPathObservation | null>): void => {
       const filePath = tracked.path;
       if (check.kind !== 'probe') {
         if (check.kind === 'wipe') wipedPaths.push(filePath);
         else if (check.kind === 'uncovered') failedFilePaths.push(filePath);
-        else removed.push({ path: filePath, language: tracked.language });
+        else if (check.kind === 'excluded') removed.push({ path: filePath, language: tracked.language });
         return;
       }
       const { listed, probe: observation } = check;
+      if (observation === null) return;
       if (observation.kind === 'unknown') {
         recordUnstattable(filePath, observation.error);
       } else if (observation.kind === 'absent' || !listed) {
@@ -4897,10 +4905,11 @@ export class ExtractionOrchestrator {
         }
       }
     };
-    const observeTracked = async (probe: string): Promise<SyncPathObservation> => {
+    const observeTracked = async (probe: string): Promise<SyncPathObservation | null> => {
       if (!localScan) return observeSyncPathAsync(probe);
       try {
-        return await observeSyncPathAsync(localTargetPath(probe, localScan));
+        const target = localTargetPath(probe, localScan);
+        return target === null ? null : await observeSyncPathAsync(target);
       } catch (error) {
         return syncPathStatError(error);
       }
@@ -4970,7 +4979,9 @@ export class ExtractionOrchestrator {
       if (!tracked && !untrackedDiscovered.has(filePath)) continue;
       if (localScan) {
         try {
-          fullPath = localTargetPath(fullPath, localScan);
+          const target = localTargetPath(fullPath, localScan);
+          if (target === null) continue;
+          fullPath = target;
         } catch (error) {
           recordUnstattable(filePath, error);
           continue;
@@ -5104,7 +5115,9 @@ export class ExtractionOrchestrator {
       let safeFullPath: string | undefined;
       if (localScan) {
         try {
-          safeFullPath = localTargetPath(path.join(this.rootDir, filePath), localScan);
+          const target = localTargetPath(path.join(this.rootDir, filePath), localScan);
+          if (target === null) return;
+          safeFullPath = target;
         } catch (error) {
           recordUnstattable(filePath, error);
           return;
