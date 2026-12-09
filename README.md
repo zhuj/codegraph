@@ -543,6 +543,7 @@ codegraph index [path]            # Rebuild at the workspace root, or enroll the
 codegraph index --reuse [path]    # Scan the existing workspace and reuse compatible file results
 codegraph index --resume [path]   # Recover a compatible interrupted index without discarding committed work
 codegraph sync [path]             # Incremental update
+codegraph sync --local <directory> [path] # Update just one subtree of the existing index
 codegraph sync --verify-content [path]  # Check contents even when file metadata matches
 codegraph status [path]           # Show statistics (--json, --strict)
 codegraph unlock [path]           # Remove a stale lock file that's blocking indexing
@@ -569,6 +570,14 @@ files with unchanged metadata. Use `codegraph sync --verify-content` (or
 `cg.sync({ verifyContent: true })` in the SDK) after a timestamp-preserving copy
 or restore, or when you cannot trust filesystem notifications. Verification
 reads more files and still honors scan scope and source size limits.
+
+Use `codegraph sync --local packages/api` to update only additions, edits, and
+deletions in one subdirectory. The directory can be absolute or relative to the
+indexed project root. The workspace’s scan scope and ignore rules still apply.
+Source changes elsewhere are left for a plain `codegraph sync`, which also
+finishes deferred linking and applies current framework detection. Add
+`--verify-content` to check even files in the subtree whose metadata has not
+changed.
 
 Use `codegraph index --reuse` to scan an initialized workspace without replacing
 its database. CodeGraph checks file contents, reuses compatible unchanged results,

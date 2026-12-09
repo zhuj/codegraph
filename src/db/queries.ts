@@ -6581,6 +6581,16 @@ export class QueryBuilder {
     ).run(key, value, Date.now());
   }
 
+  /** Read metadata keys in an indexed, half-open key range. */
+  getMetadataInRange(start: string, end: string): Array<{ key: string; value: string }> {
+    return this.db.prepare('SELECT key, value FROM project_metadata WHERE key >= ? AND key < ? ORDER BY key')
+      .all(start, end) as Array<{ key: string; value: string }>;
+  }
+
+  deleteMetadataInRange(start: string, end: string): void {
+    this.db.prepare('DELETE FROM project_metadata WHERE key >= ? AND key < ?').run(start, end);
+  }
+
   /**
    * Get all metadata as a key-value record
    */

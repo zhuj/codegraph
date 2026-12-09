@@ -61,6 +61,7 @@ import { findNamedCopybooks, type NamedCopybook } from './graph/cobol-copybooks'
 import { ContextBuilder, createContextBuilder } from './context';
 import { Mutex, FileLock, escapesRoot } from './utils';
 import type { FileWatcher, WatchOptions, PendingFile } from './sync';
+import { LocalSyncJournal, localSyncDirectory } from './local-sync';
 import { LockUnavailableError } from './errors';
 import { EXTRACTION_VERSION } from './extraction/extraction-version';
 import { getCodeGraphDir } from './directory';
@@ -137,6 +138,9 @@ export interface OpenOptions {
 
   /** Whether to run in read-only mode */
   readOnly?: boolean;
+
+  /** Defer writer setup until it is needed, without running framework detection on open. */
+  deferEngine?: boolean;
 }
 
 /**
@@ -166,6 +170,9 @@ export interface SyncOptions extends IndexOptions {
    * Oversize files still use a size stamp without reading their contents.
    */
   verifyContent?: boolean;
+
+  /** Reconcile only this subdirectory (relative to the project root or absolute). */
+  localDirectory?: string;
 }
 
 /**
@@ -299,12 +306,12 @@ export class CodeGraph {
    * The path-based `fileLock` is independent of the DB handle, so it stays put.
    */
   private wireLayers(deferEngine = false): void {
-    // Down-weight the project name as a query term in search ranking — it names
-    // the whole repo, not a symbol, so it has no discriminative value (#720).
-    try {
-      this.queries.setProjectNameTokens(deriveProjectNameTokens(this.projectRoot));
-    } catch {
-      // Best-effort: ranking still works without it.
+    // Project-name tokens only affect ranking. A bounded writer must not read
+    // the root manifests just to prepare ranking metadata it will not use.
+    if (!deferEngine) {
+      try {
+        this.queries.setProjectNameTokens(deriveProjectNameTokens(this.projectRoot));
+      } catch { /* Best-effort: ranking still works without it. */ }
     }
     // Down-weight the peripheral trees the project named in `codegraph.json`
     // `deprioritize` — indexed and findable, but never outranking real code
@@ -442,7 +449,7 @@ export class CodeGraph {
   }
 
   /** The body of {@link reopenIfReplaced}, without the in-flight-sync guard. */
-  private reopenReplacedDatabase(): boolean {
+  private reopenReplacedDatabase(deferEngine = false): boolean {
     if (!this.db.isReplacedOnDisk()) return false;
     const dbPath = this.db.getPath();
     // Open the live file FIRST — if that throws (e.g. mid-recreate), the old
@@ -452,7 +459,7 @@ export class CodeGraph {
     const stale = this.db;
     this.db = fresh;
     this.queries = new QueryBuilder(fresh.getDb());
-    this.wireLayers();
+    this.wireLayers(deferEngine);
     // Whoever reopened — a sync, or a tool call's self-heal — the next sync
     // must reconcile the whole tree (#1902).
     this.pendingFullReconcile = true;
@@ -626,7 +633,7 @@ export class CodeGraph {
     }
     const queries = new QueryBuilder(db.getDb());
 
-    const instance = new CodeGraph(db, queries, resolvedRoot);
+    const instance = new CodeGraph(db, queries, resolvedRoot, options.deferEngine);
 
     // Sync if requested
     if (options.sync && !options.readOnly) {
@@ -1220,6 +1227,7 @@ export class CodeGraph {
         if (result.success && result.filesErrored === 0 && this.queries.getMetadata(INDEXED_SCOPE_KEY) &&
           (result.filesDiscovered === undefined || result.filesIndexed + result.filesSkipped >= result.filesDiscovered)) {
           this.orchestrator.finishGitIndexState(gitState, true);
+          if (!registration && !options.signal?.aborted) new LocalSyncJournal(this.queries).clear();
         }
 
         // Reconcile the scan's ground truth against what the pipeline
@@ -1555,6 +1563,7 @@ export class CodeGraph {
       reopenReferencesThroughChangedDefaults,
       reopenReferencesThroughDeclaredPackages,
       reopenReferencesThroughObjectMembers,
+      reopenReferencesThroughRemovedFiles,
       reopenReferencesThroughRetargetedModules,
       trustedManifestList,
     } = engine();
@@ -1568,6 +1577,7 @@ export class CodeGraph {
           `Sync could not acquire the file lock; retry when the index is available. ${err instanceof Error ? err.message : String(err)}`
         );
       }
+      const local = mode === 'sync' ? options.localDirectory : undefined;
       // A full rebuild in another process (`codegraph index` → recreate)
       // unlinks the database and creates a new file at the same path. A
       // long-lived instance — the MCP daemon's watcher — would otherwise keep
@@ -1578,7 +1588,7 @@ export class CodeGraph {
       // If the reopen fails (the rebuild is mid-way), report lock contention
       // so the watcher keeps its pending files and retries.
       try {
-        this.reopenReplacedDatabase();
+        this.reopenReplacedDatabase(local !== undefined);
       } catch (err) {
         if (!registrationMode) this.fileLock.release();
         throw new LockUnavailableError(
@@ -1649,6 +1659,24 @@ export class CodeGraph {
         walValve.start();
       }
       try {
+        const localJournal = new LocalSyncJournal(this.queries);
+        if (local !== undefined) {
+          if (options.paths) throw new Error('Local sync cannot be combined with exact file hints.');
+          const state = this.getIndexState();
+          const scopeFingerprint = this.orchestrator.scopeFingerprint();
+          if (this.pendingFullReconcile || (state !== 'complete' && state !== null) ||
+              this.queries.getMetadata(INDEXED_SCOPE_KEY) !== scopeFingerprint) {
+            throw new Error('Run a plain codegraph sync to reconcile the project before using --local.');
+          }
+          const directory = localSyncDirectory(this.projectRoot, local, (dir) => this.queries.hasFilesUnder(dir));
+          const result = await this.orchestrator.sync(options.onProgress, undefined,
+            walValve ? () => walValve.backpressure() : undefined, (filePath) => localJournal.remember(filePath), {
+              scopeFingerprint, verifyContent: options.verifyContent,
+              local: { directory, knownFrameworks: this.registrationFrameworks() },
+            });
+          result.durationMs = Date.now() - startedAt;
+          return result;
+        }
         // Captured BEFORE the sync runs: the sync's own incremental writes
         // populate vocab rows for the files it touches, so an end-of-sync
         // emptiness check would see "non-empty" and skip the backfill forever,
@@ -1669,12 +1697,18 @@ export class CodeGraph {
         const useScopedPaths = !recoveringIndex && !!scopedPaths?.length && this.queries.getMetadata(INDEXED_SCOPE_KEY) === scopeFingerprint;
         const fullReconcile = !registration && !useScopedPaths;
         const gitState = registration ? null : this.orchestrator.beginGitIndexState(fullReconcile);
+        const localChanges: ReturnType<LocalSyncJournal['read']> = fullReconcile ? localJournal.read() : new Map();
+        const hasLocalChanges = localChanges.size > 0;
 
         const pythonFilesBefore = this.pythonFilePaths();
+        for (const [filePath, before] of localChanges) {
+          if (before.language === 'python') pythonFilesBefore.add(filePath);
+          else pythonFilesBefore.delete(filePath);
+        }
         // An interrupted index may have absorbed its changed files before
         // resolution/synthesis. Detect those orphans BEFORE this sync adds refs.
         const pendingSynthesis = this.queries.getMetadata('synthesis_pending') === '1';
-        let refreshSynthesis = recoveringIndex || pendingSynthesis ||
+        let refreshSynthesis = recoveringIndex || pendingSynthesis || hasLocalChanges ||
           this.queries.getUnresolvedReferencesCount() > 0;
         if (refreshSynthesis) this.queries.setMetadata('synthesis_pending', '1');
         // The route nodes as they were before this sync replaced or removed a
@@ -1683,6 +1717,10 @@ export class CodeGraph {
         // routes. Compared with the routes after runPostExtract below.
         const watchRoutes = this.resolver.hasNavigationRouters();
         let routesBefore = null as Node[] | null;
+        if (watchRoutes && hasLocalChanges) {
+          routesBefore = this.queries.getNodesByKind('route').filter((route) => !localChanges.has(route.filePath));
+          for (const before of localChanges.values()) for (const route of before.routes) routesBefore.push(route);
+        }
         const flowChange = this.resolver.trackParameterFlows();
         const result = await this.orchestrator.sync(options.onProgress, useScopedPaths ? scopedPaths : undefined, backpressure,
           (filePath, content) => {
@@ -1695,7 +1733,14 @@ export class CodeGraph {
               this.queries.setMetadata('synthesis_pending', '1');
             }
           }, { verifyContent: recoveringIndex || options.verifyContent, verifyPaths: useScopedPaths ? undefined : requestedPaths, scopeFingerprint, interruptedInputs,
+            replayPaths: hasLocalChanges ? new Set(localChanges.keys()) : undefined,
             registration: registration ? { ...registration, knownFrameworks: this.resolver.getDetectedFrameworks() } : undefined });
+        if (hasLocalChanges) {
+          const removed = localJournal.merge(result, localChanges);
+          if (removed.length > 0) {
+            reopenReferencesThroughRemovedFiles(this.queries, createImportReader(this.projectRoot), removed);
+          }
+        }
 
         // Frameworks detected again because what detection read changed: the
         // passes below use the new set (#2516).
@@ -1733,7 +1778,7 @@ export class CodeGraph {
         // removal case — and runPostExtract starts by dropping the resolver's
         // name caches, which a long-lived daemon warmed against the
         // pre-removal graph.)
-        if (recoveringIndex || result.filesAdded > 0 || result.filesModified > 0 || result.filesRemoved > 0) {
+        if (recoveringIndex || hasLocalChanges || result.filesAdded > 0 || result.filesModified > 0 || result.filesRemoved > 0) {
           this.resolver.runPostExtract();
         }
 
@@ -1840,7 +1885,8 @@ export class CodeGraph {
         }
 
         // Resolve references if files were updated
-        const filesChanged = result.filesAdded > 0 || result.filesModified > 0;
+        const filesChanged = result.filesAdded > 0 || result.filesModified > 0 ||
+          (hasLocalChanges && !!result.changedFilePaths?.length);
         // The last edge before the failed-ref retry below: the rebind's
         // per-name ceiling counts only edges up to it (see
         // resurrectStaleResolutionEdges).
@@ -2323,7 +2369,7 @@ export class CodeGraph {
         // follows. A full index is never held.
         let synthesized = false;
         if (refreshSynthesis) {
-          const hold = recoveringIndex ? 0 : this.synthesisHoldMs();
+          const hold = recoveringIndex || hasLocalChanges ? 0 : this.synthesisHoldMs();
           if (hold > 0) {
             this.armDeferredSynthesis(hold);
           } else {
@@ -2332,7 +2378,7 @@ export class CodeGraph {
             await this.resolver.refreshSynthesis(dbPath, (done, total, detail) => {
               options.onProgress?.({ phase: 'linking', current: done, total, detail });
             }, backpressure, {
-              reuseRegistryInputs: !recoveringIndex && !pendingSynthesis,
+              reuseRegistryInputs: !recoveringIndex && !pendingSynthesis && !hasLocalChanges,
               onPublish: () => options.onProgress?.({ phase: 'publishing-links', current: 0, total: 0 }),
               onPublishProgress: options.onProgress ? ({ stage, current, total }) => options.onProgress?.({
                 phase: 'publishing-links', current, total, detail: SYNTHESIS_PUBLICATION_DETAILS[stage],
@@ -2347,11 +2393,11 @@ export class CodeGraph {
 
         // A call in one file types a parameter in another, so an edit of the
         // caller can move the callee's edges. Last, as in a full index.
-        if (resolveDeferred || result.filesRemoved > 0) {
+        if (resolveDeferred || result.filesRemoved > 0 || hasLocalChanges) {
           if (synthesized || !resolveDeferred) {
             options.onProgress?.({ phase: 'resolving-deferred', current: 0, total: 0 });
           }
-          await this.resolver.resolveParameterFlows(recoveringIndex ? undefined : flowChange);
+          await this.resolver.resolveParameterFlows(recoveringIndex || hasLocalChanges ? undefined : flowChange);
         }
 
         // Refresh planner stats + checkpoint the WAL after bulk writes.
@@ -2411,6 +2457,7 @@ export class CodeGraph {
         }
         if (registration) registration.finish(result);
         if (verifiedFullReconcile && failedPaths.length === 0) {
+          if (hasLocalChanges) localJournal.clear();
           this.queries.setMetadata(REGISTRATION_STATE_KEY, '');
           if (this.getIndexState() === 'complete') this.queries.setMetadata(ROOT_REGISTRATION_PENDING, '');
         }

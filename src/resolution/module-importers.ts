@@ -57,9 +57,13 @@ const PYTHON_STAR_IMPORT = /^\s*from\s+([\w.]+)\s+import\s+\*/gm;
  * A file this sync adds or removes, or a module re-exporting from one, with
  * the names it passes on from them (null: whatever it has).
  */
-interface Module {
+interface ModuleFile {
   path: string;
   language: Language;
+  previousImporters?: Readonly<ReturnType<QueryBuilder['getImportsInto']>>;
+}
+
+interface Module extends ModuleFile {
   passes: Set<string> | null;
 }
 
@@ -153,7 +157,7 @@ export function createImportReader(rootDir: string): ImportReader {
 export function reopenReferencesThroughRemovedFiles(
   queries: QueryBuilder,
   reader: ImportReader,
-  removed: ReadonlyArray<{ path: string; language: Language }>,
+  removed: readonly ModuleFile[],
 ): number {
   const gone = new Set(removed.map((file) => file.path));
   const bindings = bindingsOf(importersOf(queries, removed, reader), reader);
@@ -677,7 +681,7 @@ function reopenModuleEdges(queries: QueryBuilder, outranked: readonly OutrankedI
  */
 function importersOf(
   queries: QueryBuilder,
-  files: ReadonlyArray<{ path: string; language: Language }>,
+  files: readonly ModuleFile[],
   reader: ImportReader,
   outranked: readonly OutrankedImport[] = [],
   names: Set<string> | null = null,
@@ -703,7 +707,8 @@ function importersOf(
     for (const module of level) {
       // A module-path import that resolved to the module: an ES module
       // specifier, a dotted Python import.
-      for (const i of queries.getImportsInto(`file:${module.path}`, module.path)) {
+      const imports = module.previousImporters ?? queries.getImportsInto(`file:${module.path}`, module.path);
+      for (const i of imports) {
         if (i.refName !== null) add(i.filePath, i.language, i.refName, module);
       }
       if (depth > 1) continue;

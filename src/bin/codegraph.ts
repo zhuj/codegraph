@@ -1239,13 +1239,17 @@ program
   .option('-q, --quiet', 'Suppress output (for git hooks)')
   .option('--timestamps', 'Prefix output lines with UTC timestamps and use plain progress')
   .option('--verify-content', 'Check file contents even when size and modification time match')
+  .option('--local <directory>', 'Sync only this subdirectory (relative to the indexed project or absolute)')
   .addOption(new Option('--background', 'Honor the workspace background policy (managed Git hooks)').hideHelp())
   .action(async (pathArg: string | undefined, options: {
-    quiet?: boolean; background?: boolean; verifyContent?: boolean; timestamps?: boolean;
+    quiet?: boolean; background?: boolean; verifyContent?: boolean; timestamps?: boolean; local?: string;
   }) => {
     const projectPath = resolveProjectPath(pathArg);
 
     try {
+      const { local: localDirectory, verifyContent } = options;
+      const localSync = localDirectory !== undefined;
+      if (localSync && options.background) throw new Error('--local cannot be combined with --background.');
       if (!isInitialized(projectPath)) {
         if (!options.quiet) {
           error(`CodeGraph not initialized in ${projectPath}`);
@@ -1254,16 +1258,16 @@ program
       }
 
       const { default: CodeGraph } = await loadCodeGraph();
-      const cg = await CodeGraph.open(projectPath);
+      const cg = await CodeGraph.open(projectPath, { deferEngine: localSync });
 
       try {
-        const { verifyContent } = options;
         const ensureVerified = ({ failedFilePaths }: SyncResult) => {
-          if (verifyContent && failedFilePaths?.length) {
-            throw new Error(`Could not verify ${formatNumber(failedFilePaths.length)} source file(s): ${samplePaths(failedFilePaths)}. Retry with --verify-content.`);
+          if ((verifyContent || localSync) && failedFilePaths?.length) {
+            const retry = localSync ? 'Fix source access or extraction errors and retry.' : 'Retry with --verify-content.';
+            throw new Error(`Could not verify ${formatNumber(failedFilePaths.length)} source file(s): ${samplePaths(failedFilePaths)}. ${retry}`);
           }
         };
-        const syncWithoutProgress = async () => ensureVerified(await cg.sync({ verifyContent }));
+        const syncWithoutProgress = async () => ensureVerified(await cg.sync({ verifyContent, localDirectory }));
         if (options.background) {
           const { runBackgroundSync } = await import('../sync/background-sync');
           await runBackgroundSync(projectPath, syncWithoutProgress, { lastIndexedAt: cg.getLastIndexedAt() });
@@ -1284,6 +1288,7 @@ program
           onProgress: progress.onProgress,
           activity: progress.activity,
           verifyContent,
+          localDirectory,
         }).finally(() => progress.stop());
         ensureVerified(result);
 
@@ -1295,7 +1300,7 @@ program
         const staleIndex = cg.isIndexStale();
 
         if (totalChanges === 0 && !result.pendingRefsProcessed) {
-          clack.log.info(staleIndex ? 'No files changed' : 'Already up to date');
+          clack.log.info(localSync ? 'No changes in the selected directory' : staleIndex ? 'No files changed' : 'Already up to date');
         } else if (totalChanges > 0) {
           clack.log.success(`Synced ${formatNumber(totalChanges)} changed files`);
           const details: string[] = [];
@@ -1303,6 +1308,7 @@ program
           if (result.filesModified > 0) details.push(`Modified: ${result.filesModified}`);
           if (result.filesRemoved > 0) details.push(`Removed: ${result.filesRemoved}`);
           clack.log.info(`${details.join(', ')} ${getGlyphs().dash} ${formatNumber(result.nodesUpdated)} nodes in ${formatDuration(result.durationMs)}`);
+          if (localSync) clack.log.info('Run a plain codegraph sync to finish deferred linking.');
         }
 
         if (result.pendingRefsProcessed) {
@@ -1315,10 +1321,11 @@ program
           clack.log.warn('This index was built by an older CodeGraph engine, and sync only re-reads changed files. Run "codegraph index" for a full rebuild.');
         }
 
-        // Up to date and still not whole: the files left out for their size,
-        // whether or not this sync touched them.
-        const oversize = describeOversizeFiles(cg.getIndexHealth().oversize);
-        if (oversize) clack.log.warn(oversize);
+        // The full sync also reports its workspace-wide size exclusions.
+        if (!localSync) {
+          const oversize = describeOversizeFiles(cg.getIndexHealth().oversize);
+          if (oversize) clack.log.warn(oversize);
+        }
 
         clack.outro('Done');
       } finally {

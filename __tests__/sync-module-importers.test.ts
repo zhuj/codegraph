@@ -167,6 +167,20 @@ describe.each([
     expect(edgesOf(graph)).toEqual(await fullIndexOf(without(files, barrels)));
   }, 120_000);
 
+  it('relinks a locally deleted module on the next plain sync', async () => {
+    const root = tempRoot();
+    write(root, files);
+    const graph = await index(root);
+
+    for (const file of barrels) fs.rmSync(path.join(root, file));
+    for (const directory of new Set(barrels.map((file) => path.dirname(file)))) {
+      expect((await graph.sync({ localDirectory: directory })).filesRemoved).toBeGreaterThan(0);
+    }
+    await graph.sync();
+
+    expect(edgesOf(graph)).toEqual(await fullIndexOf(without(files, barrels)));
+  }, 120_000);
+
   it('when it comes back after it was deleted', async () => {
     const root = tempRoot();
     write(root, files);

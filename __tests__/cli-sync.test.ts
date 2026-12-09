@@ -179,4 +179,77 @@ describe('codegraph sync reporting', () => {
     if (quiet) expect(unchanged.stdout + unchanged.stderr).toBe('');
     else expect(unchanged.stdout).toContain('Already up to date');
   });
+
+  it('updates only the selected subtree when files inside and outside it changed', () => {
+    fs.mkdirSync(path.join(testDir, 'local'));
+    fs.writeFileSync(path.join(testDir, 'local', 'new.ts'), 'export function localAddition() {}');
+    fs.writeFileSync(path.join(testDir, 'index.ts'), 'export function outsideReplacement() {}');
+
+    const manifest = path.join(testDir, 'package.json');
+    fs.writeFileSync(manifest, JSON.stringify({ name: 'outside-manifest' }));
+    const preload = path.join(testDir, '.codegraph', 'trace-outside-reads.cjs');
+    fs.writeFileSync(preload, `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const outside = new Set(${JSON.stringify(['index.ts', 'package.json'].map((file) => fs.realpathSync(path.join(testDir, file))))});
+      const open = fs.openSync;
+      fs.openSync = function (file, ...args) {
+        if (typeof file === 'string' && outside.has(path.resolve(file))) process.stderr.write('unexpected outside read');
+        return open(file, ...args);
+      };
+    `);
+
+    const result = sync(true, ['--local', 'local'], preload);
+
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+    expect(result.stderr).not.toContain('unexpected outside read');
+    const cg = CodeGraph.openSync(testDir, { readOnly: true });
+    try {
+      expect(cg.getNodesByName('localAddition')).toHaveLength(1);
+      expect(cg.getNodesByName('original')).toHaveLength(1);
+      expect(cg.getNodesByName('outsideReplacement')).toHaveLength(0);
+    } finally {
+      cg.destroy();
+    }
+  });
+
+  it('links a local addition to its unchanged importer on the next plain sync', () => {
+    fs.writeFileSync(path.join(testDir, 'index.ts'), [
+      "import { lateTarget } from './local/new';",
+      'export function importer() { return lateTarget(); }',
+    ].join('\n'));
+    expect(sync(true).status).toBe(0);
+    fs.mkdirSync(path.join(testDir, 'local'));
+    fs.writeFileSync(path.join(testDir, 'local', 'new.ts'), 'export function lateTarget() { return 1; }');
+    const scoped = sync(false, ['--local', path.join(testDir, 'local')]);
+    expect(scoped.status, scoped.stderr || scoped.stdout).toBe(0);
+    expect(scoped.stdout).toContain('Run a plain codegraph sync to finish deferred linking');
+
+    const result = sync(true);
+
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+    const cg = CodeGraph.openSync(testDir, { readOnly: true });
+    try {
+      const [importer] = cg.getNodesByName('importer');
+      expect(importer && cg.getCallees(importer.id).map(({ node }) => node.qualifiedName))
+        .toContain('lateTarget');
+    } finally {
+      cg.destroy();
+    }
+  });
+
+  it('refuses the project root as a local subtree without updating the index', () => {
+    fs.writeFileSync(path.join(testDir, 'index.ts'), 'export function outsideReplacement() {}');
+
+    const result = sync(false, ['--local', '.']);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr + result.stdout).toContain('--local must name a subdirectory');
+    const cg = CodeGraph.openSync(testDir, { readOnly: true });
+    try {
+      expect(cg.getNodesByName('outsideReplacement')).toHaveLength(0);
+    } finally {
+      cg.destroy();
+    }
+  });
 });

@@ -18,6 +18,7 @@ export {
   reopenReferencesThroughChangedDefaults,
   reopenReferencesThroughDeclaredPackages,
   reopenReferencesThroughObjectMembers,
+  reopenReferencesThroughRemovedFiles,
   reopenReferencesThroughRetargetedModules,
 } from './resolution/module-importers';
 export { manifestStamp, parseManifestStamp, trustedManifestList } from './resolution/workspace-packages';
