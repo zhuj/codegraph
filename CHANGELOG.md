@@ -15,8 +15,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### New Features
 
 - Use `codegraph sync --local <directory>` to update one part of an index without picking up edits elsewhere or refreshing symlinks that point outside it.
-- Standalone bundles now include Bun, and the compiled library also runs under Bun 1.4.4 or later.
+- Standalone bundles now include Bun 1.5.0, and the compiled library still runs under Bun 1.4.4 or later.
 - Building a standalone bundle uses the current platform and architecture when no target is specified.
+- Linux developers can build an experimental ahead-of-time version of the CLI with Bun 1.5.0.
 - Animated indexing and sync progress shows the current directory in brackets without redrawing for every file or directory change.
 - Dynamic-dispatch linking reuses bounded source-line offsets and avoids unnecessary language scans and large temporary edge arrays.
 - Large workspace updates show which Go, interface, or C/C++ linking pass is running and when the results are being saved.

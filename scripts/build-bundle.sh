@@ -13,7 +13,7 @@
 #     target:        darwin-arm64 | darwin-x64 | linux-x64 | linux-arm64
 #                  | win32-x64 | win32-arm64
 #                    (default: current host platform and architecture)
-#     bun-version:   e.g. 1.4.5 (default below; pin for reproducible builds)
+#     bun-version:   e.g. 1.5.0 (default below; pin for reproducible builds)
 #   CODEGRAPH_BUN_CACHE_DIR overrides the ZIP cache (default: .tmp/bun-downloads).
 #   Every build still fetches the published checksums before unpacking.
 #
@@ -36,10 +36,10 @@ if [ -z "$TARGET" ]; then
   esac
 fi
 # Keep the workflow's host Bun pin in sync with this bundled runtime default.
-BUN_VERSION="${2:-1.4.5}"
+BUN_VERSION="${2:-1.5.0}"
 BUN_VERSION="${BUN_VERSION#v}"
 if ! [[ "$BUN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "[bundle] error: expected a Bun release version (e.g. 1.4.5), got ${BUN_VERSION}" >&2
+  echo "[bundle] error: expected a Bun release version (e.g. 1.5.0), got ${BUN_VERSION}" >&2
   exit 1
 fi
 

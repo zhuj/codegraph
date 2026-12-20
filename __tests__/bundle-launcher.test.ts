@@ -211,7 +211,7 @@ exit "$?"`, [path.join(root, 'relative-link')]);
 });
 
 describe('bundled Bun runtime', () => {
-  it('pins the bundled runtime and the release build host to the same Bun version, at least 1.4.4', () => {
+  it('pins the bundled runtime and both CI build hosts to the same Bun version, at least 1.5', () => {
     // The release workflow passes only the target, so the recipe's default
     // version is the Bun every release bundles.
     const workflow = fs.readFileSync(path.resolve('.github/workflows/release.yml'), 'utf8');
@@ -219,14 +219,16 @@ describe('bundled Bun runtime', () => {
     expect(calls.length).toBeGreaterThan(0);
     for (const [, command] of calls) expect(command?.trim()).toBe('build-bundle.sh "$t"');
 
-    const pin = /^BUN_VERSION="\$\{2:-((\d+)\.(\d+)\.(\d+))\}"\r?$/m.exec(recipe);
+    const pin = /^BUN_VERSION="\$\{2:-((\d+)\.(\d+)\.\d+)\}"\r?$/m.exec(recipe);
     const version = pin?.[1];
     if (!version) throw new Error('Missing default BUN_VERSION in scripts/build-bundle.sh');
     const major = Number(pin[2]);
     const minor = Number(pin[3]);
-    const patch = Number(pin[4]);
-    expect(major > 1 || (major === 1 && (minor > 4 || (minor === 4 && patch >= 4)))).toBe(true);
-    expect(workflow).toMatch(new RegExp(`^\\s+bun-version: ${version.replace(/\./g, '\\.')}\\s*$`, 'm'));
+    expect(major > 1 || (major === 1 && minor >= 5)).toBe(true);
+    const validation = fs.readFileSync(path.resolve('.github/workflows/fixes-validation.yml'), 'utf8');
+    const workflowPin = new RegExp(`^\\s+bun-version: ${version.replace(/\./g, '\\.')}\\s*$`, 'm');
+    expect(workflow).toMatch(workflowPin);
+    expect(validation).toMatch(workflowPin);
   });
 });
 

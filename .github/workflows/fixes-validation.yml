@@ -35,9 +35,15 @@ jobs:
           cache: npm
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - run: npm ci --no-audit --no-fund
       - run: npm run build
+      - name: Build the Linux AOT program
+        run: bash scripts/build-aot.sh
+      - name: Smoke-test Bun AOT indexing and queries
+        env:
+          CODEGRAPH_TEST_BUN_AOT: .tmp/codegraph.aot
+        run: npx --no-install vitest run --project engine __tests__/bun-runtime.test.ts -t "Bun AOT"
       - name: Ported fixes and upstream compatibility regressions
         shell: bash
         run: >-

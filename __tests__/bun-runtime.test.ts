@@ -7,11 +7,12 @@ import { expect, it } from 'vitest';
 // The suite itself stays on Node. Set CODEGRAPH_TEST_BUN to a local Bun binary
 // to exercise the actual runtime without making it a test-runner dependency.
 const bun = process.platform === 'linux' ? process.env.CODEGRAPH_TEST_BUN : undefined;
+const aotProgram = process.env.CODEGRAPH_TEST_BUN_AOT;
 const cli = resolve(__dirname, '../dist/bin/codegraph.js');
 const library = resolve(__dirname, '../dist/index.js');
 const prebuild = resolve(__dirname, `../codegraph-kernel/prebuilds/linux-${process.arch}/codegraph-kernel.node`);
 
-function exerciseCompiledEngine(executable: string, kernel: 'native' | 'wasm'): void {
+function exerciseCompiledEngine(executable: string, kernel: 'native' | 'wasm', cliArgs = [cli]): void {
   const cwd = mkdtempSync(join(tmpdir(), `cg-bun-${kernel}-`));
   try {
     const env: NodeJS.ProcessEnv = {
@@ -21,6 +22,7 @@ function exerciseCompiledEngine(executable: string, kernel: 'native' | 'wasm'): 
       CODEGRAPH_KERNEL_LANGS: 'typescript',
       CODEGRAPH_KERNEL_PATH: prebuild,
       CODEGRAPH_KERNEL_DEBUG: '1',
+      CODEGRAPH_PARSE_WORKERS: '2',
       CODEGRAPH_TELEMETRY: '0',
       CODEGRAPH_NO_UPDATE_CHECK: '1',
     };
@@ -31,19 +33,21 @@ function exerciseCompiledEngine(executable: string, kernel: 'native' | 'wasm'): 
       const result = spawnSync(executable, args, { cwd, env, encoding: 'utf8', timeout: 10_000 });
       expect(result.status, result.error?.message ?? `${result.stdout}\n${result.stderr}`).toBe(0);
       expect(result.stderr).not.toContain('Unsupported Node.js');
+      expect(result.stderr).not.toContain("error: unknown option '--no-env-file'");
       return result;
     };
 
     const source = join(cwd, 'fixture.ts');
     writeFileSync(source, 'export function original() { return 1; }\n');
-    const init = run([cli, 'init', '--yes']);
+    writeFileSync(join(cwd, 'other.ts'), 'export const sentinel = true;\n');
+    const init = run([...cliArgs, 'init', '--yes']);
     if (kernel === 'native') expect(init.stderr).toContain('[codegraph-kernel] loaded');
     writeFileSync(source, 'export function updated() { return 2; }\nexport function reader() { return updated(); }\n');
-    run([cli, 'sync']);
+    run([...cliArgs, 'sync']);
 
-    const status = JSON.parse(run([cli, 'status', '--json']).stdout);
-    expect(status).toMatchObject({ initialized: true, backend: 'node-sqlite', fileCount: 1 });
-    const results = JSON.parse(run([cli, 'query', 'updated', '--json']).stdout);
+    const status = JSON.parse(run([...cliArgs, 'status', '--json']).stdout);
+    expect(status).toMatchObject({ initialized: true, backend: 'node-sqlite', fileCount: 2 });
+    const results = JSON.parse(run([...cliArgs, 'query', 'updated', '--json']).stdout);
     expect(results).toEqual([expect.objectContaining({
       node: expect.objectContaining({ name: 'updated', filePath: 'fixture.ts' }),
     })]);
@@ -71,4 +75,12 @@ it.skipIf(!bun)('indexes, syncs and reads through compiled CodeGraph under Bun w
 
 it.skipIf(!bun || !existsSync(prebuild))('indexes, syncs and reads through compiled CodeGraph under Bun with the native kernel', () => {
   if (bun) exerciseCompiledEngine(bun, 'native');
+});
+
+it.skipIf(!bun || !aotProgram)('indexes, syncs and queries through the Bun AOT program with WASM', () => {
+  if (bun && aotProgram) exerciseCompiledEngine(bun, 'wasm', ['--aot-program-file', resolve(aotProgram)]);
+});
+
+it.skipIf(!bun || !aotProgram || !existsSync(prebuild))('indexes, syncs and queries through the Bun AOT program with the native kernel', () => {
+  if (bun && aotProgram) exerciseCompiledEngine(bun, 'native', ['--aot-program-file', resolve(aotProgram)]);
 });

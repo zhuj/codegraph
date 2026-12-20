@@ -607,7 +607,20 @@ bun dist/bin/codegraph.js --version
 bun dist/bin/codegraph.js sync /path/to/project
 ```
 
-Standalone release bundles include Bun, so you do not need to install it separately. The compiled library also supports Node.js. On Bun, CodeGraph uses the `node:sqlite` compatibility layer and loads the same optional Rust addon as on Node.js when a compatible binary is available. Set `CODEGRAPH_KERNEL=0` to use the WASM extractor instead.
+Standalone release bundles include Bun 1.5.0, so you do not need to install it separately. The compiled library also supports Node.js. On Bun, CodeGraph uses the `node:sqlite` compatibility layer and loads the same optional Rust addon as on Node.js when a compatible binary is available. Set `CODEGRAPH_KERNEL=0` to use the WASM extractor instead.
+
+For an experimental ahead-of-time build on Linux, use Bun 1.5.0:
+
+```bash
+npm run build
+bash scripts/build-aot.sh
+bun --aot-program-file .tmp/codegraph.aot --version
+bun --aot-program-file .tmp/codegraph.aot sync /path/to/project
+```
+
+The AOT program is tied to this checkout and Bun version. Rebuild it after
+updating CodeGraph, its dependencies, or the native prebuild. Release bundles
+and the Node.js library still use the regular JavaScript build.
 
 ### Indexing progress and linking performance
 
