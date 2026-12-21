@@ -14,7 +14,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### New Features
 
-- Use `codegraph sync --local <directory>` to update one part of an index without picking up edits elsewhere or refreshing symlinks that point outside it.
+- Use `codegraph sync --local [directory]` to update only the current or specified subdirectory without picking up edits elsewhere or refreshing symlinks that point outside it.
 - Standalone bundles now include Bun 1.5.0, and the compiled library still runs under Bun 1.4.4 or later.
 - Building a standalone bundle uses the current platform and architecture when no target is specified.
 - Linux developers can build an experimental ahead-of-time version of the CLI with Bun 1.5.0.

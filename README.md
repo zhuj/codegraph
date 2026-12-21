@@ -543,7 +543,7 @@ codegraph index [path]            # Rebuild at the workspace root, or enroll the
 codegraph index --reuse [path]    # Scan the existing workspace and reuse compatible file results
 codegraph index --resume [path]   # Recover a compatible interrupted index without discarding committed work
 codegraph sync [path]             # Incremental update
-codegraph sync --local <directory> [path] # Update just one subtree of the existing index
+codegraph sync [path] --local [directory] # Update just the current or specified subdirectory
 codegraph sync --verify-content [path]  # Check contents even when file metadata matches
 codegraph status [path]           # Show statistics (--json, --strict)
 codegraph unlock [path]           # Remove a stale lock file that's blocking indexing
@@ -571,9 +571,10 @@ files with unchanged metadata. Use `codegraph sync --verify-content` (or
 or restore, or when you cannot trust filesystem notifications. Verification
 reads more files and still honors scan scope and source size limits.
 
-Use `codegraph sync --local packages/api` to update only additions, edits, and
-deletions in one subdirectory. The directory can be absolute or relative to the
-indexed project root. The workspace’s scan scope and ignore rules still apply.
+Run `codegraph sync --local` from a subdirectory to update only additions, edits,
+and deletions there. To select another subdirectory, pass an absolute path or a
+path relative to the indexed project root, such as `codegraph sync --local packages/api`.
+The workspace’s scan scope and ignore rules still apply.
 Symlinks that resolve outside the selected directory are skipped without
 changing any existing index entries for those paths. A plain `codegraph sync`
 picks up changes elsewhere, finishes deferred linking, and applies current

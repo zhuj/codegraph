@@ -74,10 +74,12 @@ function get(port: number, requestPath: string): Promise<{ status: number; body:
  */
 function startViewer(
   args: string[],
-  env: Record<string, string>
+  env: Record<string, string>,
+  cwd?: string
 ): Promise<{ child: ChildProcess; port: number; output: () => string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [BIN, 'ui', ...args], {
+      cwd,
       env: { ...BASE_ENV, ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -248,6 +250,24 @@ describe('codegraph ui — serving', () => {
       await new Promise((r) => setTimeout(r, 50));
     }
   }
+
+  it.each([
+    { from: 'a nested working directory', explicit: false },
+    { from: 'an explicit nested path', explicit: true },
+  ])('serves the nearest workspace from $from', async ({ explicit }) => {
+    const nested = path.join(fs.realpathSync(projectDir), 'src', 'nested');
+    fs.mkdirSync(nested, { recursive: true });
+    const args = ['--no-open', '--port', '0'];
+    if (explicit) args.push(nested);
+    const viewer = await startViewer(args, {}, explicit ? markerDir : nested);
+    try {
+      const root = viewer.output().match(/Reading\s+(.+)/)?.[1]?.trim();
+      expect(root).toBe(fs.realpathSync(projectDir));
+      expect((await get(viewer.port, '/')).status).toBe(200);
+    } finally {
+      await stopViewer(viewer.child);
+    }
+  }, 60_000);
 
   it('serves the viewer and prints where it is', async () => {
     const viewer = await startViewer(['--no-open', '--port', '0', projectDir], {});

@@ -26,11 +26,12 @@ describe('codegraph sync reporting', () => {
     fs.rmSync(testDir, { recursive: true, force: true });
   });
 
-  function sync(quiet: boolean, flags: string[] = [], preload?: string) {
+  function sync(quiet: boolean, flags: string[] = [], { preload, cwd }: { preload?: string; cwd?: string } = {}) {
     return spawnSync(process.execPath, [
       ...WASM_RUNTIME_FLAGS, ...(preload ? ['--require', preload] : []),
-      BIN, 'sync', testDir, ...(quiet ? ['--quiet'] : []), ...flags,
+      BIN, 'sync', ...(cwd ? [] : [testDir]), ...(quiet ? ['--quiet'] : []), ...flags,
     ], {
+      cwd,
       encoding: 'utf8',
       timeout: 30_000,
       env: {
@@ -90,7 +91,7 @@ describe('codegraph sync reporting', () => {
       fs.writeFileSync(path.join(testDir, '.codegraph', 'config.yaml'), 'background: { intervalSeconds: 0.001 }\n');
     }
 
-    const result = sync(quiet, [...(verify ? ['--verify-content'] : []), ...(background ? ['--background'] : [])], preload);
+    const result = sync(quiet, [...(verify ? ['--verify-content'] : []), ...(background ? ['--background'] : [])], { preload });
 
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr || result.stdout).toBe(verify ? 1 : 0);
@@ -180,6 +181,25 @@ describe('codegraph sync reporting', () => {
     else expect(unchanged.stdout).toContain('Already up to date');
   });
 
+  it.each([false, true])('limits bare --local to the current directory in an ancestor workspace (quiet=%s)', (quiet) => {
+    const cwd = path.join(testDir, 'packages', 'api');
+    fs.mkdirSync(cwd, { recursive: true });
+    fs.writeFileSync(path.join(cwd, 'new.ts'), 'export function localAddition() {}');
+    fs.writeFileSync(path.join(testDir, 'index.ts'), 'export function outsideReplacement() {}');
+
+    const result = sync(quiet, quiet ? ['--local'] : ['--local', '--verify-content'], { cwd });
+
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+    const cg = CodeGraph.openSync(testDir, { readOnly: true });
+    try {
+      expect(cg.getNodesByName('localAddition')).toHaveLength(1);
+      expect(cg.getNodesByName('original')).toHaveLength(1);
+      expect(cg.getNodesByName('outsideReplacement')).toHaveLength(0);
+    } finally {
+      cg.destroy();
+    }
+  });
+
   it('updates only the selected subtree when files inside and outside it changed', () => {
     fs.mkdirSync(path.join(testDir, 'local'));
     fs.writeFileSync(path.join(testDir, 'local', 'new.ts'), 'export function localAddition() {}');
@@ -199,7 +219,7 @@ describe('codegraph sync reporting', () => {
       };
     `);
 
-    const result = sync(true, ['--local', 'local'], preload);
+    const result = sync(true, ['--local', 'local'], { preload });
 
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stderr).not.toContain('unexpected outside read');

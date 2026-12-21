@@ -1239,15 +1239,16 @@ program
   .option('-q, --quiet', 'Suppress output (for git hooks)')
   .option('--timestamps', 'Prefix output lines with UTC timestamps and use plain progress')
   .option('--verify-content', 'Check file contents even when size and modification time match')
-  .option('--local <directory>', 'Sync only this subdirectory (relative to the indexed project or absolute)')
+  .option('--local [directory]', 'Sync only the current subdirectory or one specified by absolute or project-relative path')
   .addOption(new Option('--background', 'Honor the workspace background policy (managed Git hooks)').hideHelp())
   .action(async (pathArg: string | undefined, options: {
-    quiet?: boolean; background?: boolean; verifyContent?: boolean; timestamps?: boolean; local?: string;
+    quiet?: boolean; background?: boolean; verifyContent?: boolean; timestamps?: boolean; local?: string | true;
   }) => {
     const projectPath = resolveProjectPath(pathArg);
 
     try {
-      const { local: localDirectory, verifyContent } = options;
+      const { local, verifyContent } = options;
+      const localDirectory = local === true ? process.cwd() : local;
       const localSync = localDirectory !== undefined;
       if (localSync && options.background) throw new Error('--local cannot be combined with --background.');
       if (!isInitialized(projectPath)) {
@@ -2489,7 +2490,7 @@ program
     'after',
     `
 Examples:
-  $ codegraph ui                    Read the project you're standing in
+  $ codegraph ui                    Find the nearest .codegraph here or in a parent directory
   $ codegraph ui ~/code/my-app      Read a specific indexed project
   $ codegraph ui --port 8080        Use one specific port (fails if it's taken)
   $ codegraph ui --no-open          Just print the URL (headless boxes, SSH)
